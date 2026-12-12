@@ -1,8 +1,9 @@
 /* global __SB_URL__, __SB_KEY__, __SITE_URL__ */
 import { createClient } from '@supabase/supabase-js';
 
-// Same Supabase project and sign-in as the shop. Storage key is kept separate so the two admin screens never fight over a session.
-const sb = createClient(__SB_URL__, __SB_KEY__, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'lcn-web-admin' } });
+// Same Supabase project and the same saved sign-in as the shop admin (both on littlechicknest.github.io), so the LCN/Shop switch needs no second log in.
+const sb = createClient(__SB_URL__, __SB_KEY__, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+const SHOP_ADMIN = 'https://littlechicknest.github.io/admin/';
 const app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const $ = (s, r = app) => r.querySelector(s);
@@ -35,9 +36,10 @@ function pickFiles(multiple = false) {
 }
 
 /* ---------- shell + router ---------- */
-const NAV = [['home', 'Home'], ['hens', 'Hens'], ['stories', 'Notice board'], ['cams', 'Cameras'], ['content', 'Pages & links'], ['members', 'Members'], ['messages', 'Messages'], ['settings', 'Payments (Stripe)']];
+const NAV = [['home', 'Home'], ['countdown', 'Countdown'], ['hens', 'Hens'], ['chicks', 'Chicks'], ['stories', 'Notice board'], ['cams', 'Cameras'], ['content', 'Pages & links'], ['members', 'Members'], ['messages', 'Messages'], ['settings', 'Payments (Stripe)']];
 function shell(active, html) {
   app.innerHTML = `<div class="shell"><nav class="side"><h1>Little Chick Nest<small>Website admin</small></h1>
+    <div class="switch" role="group" aria-label="Which admin"><span aria-current="page">LCN website</span><a href="${SHOP_ADMIN}">Shop</a></div>
     ${NAV.map(([k, t]) => `<a href="#/${k}" class="${active === k ? 'on' : ''}">${t}</a>`).join('')}
     <a class="out" href="${esc(__SITE_URL__)}" target="_blank" rel="noopener">View website ↗</a><a class="out" href="#" id="logout">Log out</a></nav>
     <main class="main"><div id="note" class="msg" hidden></div>${html}</main></div>`;
@@ -55,7 +57,8 @@ function loginScreen(err = '') {
   app.innerHTML = `<form class="login"><h1>Website admin</h1><p class="hint">Log in with your admin account (the same one as the shop admin).</p>
     <label>Email</label><input name="email" type="email" autocomplete="email" required>
     <label>Password</label><input name="password" type="password" autocomplete="current-password" required>
-    <p><button class="btn" style="width:100%">Log in</button></p><div class="msg err" ${err ? '' : 'hidden'}>${esc(err)}</div></form>`;
+    <p><button class="btn" style="width:100%">Log in</button></p><p><button type="button" class="btn ghost" id="g" style="width:100%">Continue with Google</button></p><div class="msg err" ${err ? '' : 'hidden'}>${esc(err)}</div></form>`;
+  $('#g').onclick = () => sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname } });
   $('form').onsubmit = async e => {
     e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
     const { error } = await sb.auth.signInWithPassword({ email: f.email.trim(), password: f.password });
@@ -68,23 +71,27 @@ ROUTES.home = async () => {
   const count = async (t, q) => { let r = sb.from(t).select('*', { count: 'exact', head: true }); if (q) r = q(r); return (await r).count ?? 0; };
   const [hens, stories, cams, prem, free, msgs, subs] = await Promise.all([
     count('web_hens'), count('web_stories'), count('web_cams'), count('web_memberships', r => r.eq('tier', 'premium').in('status', ['active', 'trialing'])),
-    count('web_memberships', r => r.eq('tier', 'free').gt('free_until', new Date().toISOString())), count('contact_messages', r => r.eq('is_read', false)), count('newsletter_subscribers')]);
+    count('profiles'), count('contact_messages', r => r.eq('is_read', false)), count('newsletter_subscribers')]);
   shell('home', `<h2>Welcome back</h2><p class="hint">Everything for littlechicknest.com in one place.</p>
-    <div class="grid">${[['Hens', hens, 'hens'], ['Notice board posts', stories, 'stories'], ['Cameras', cams, 'cams'], ['Premium members', prem, 'members'], ['On free access', free, 'members'], ['Unread messages', msgs, 'messages'], ['Newsletter sign-ups', subs, 'messages']].map(([t, n, l]) => `<a class="stat" style="text-decoration:none;color:inherit" href="#/${l}"><b>${n}</b>${t}</a>`).join('')}</div>
-    <div class="card"><b>Quick jobs</b><p><a class="btn" href="#/hen/new">Add a hen</a> <a class="btn sec" href="#/story/new">Write a notice-board post</a> <a class="btn ghost" href="#/content">Change a link or picture</a> <a class="btn ghost" href="#/cams">Change a camera</a></p></div>`);
+    <div class="grid">${[['Hens', hens, 'hens'], ['Notice board posts', stories, 'stories'], ['Cameras', cams, 'cams'], ['Premium members', prem, 'members'], ['Accounts (free + premium)', free, 'members'], ['Unread messages', msgs, 'messages'], ['Newsletter sign-ups', subs, 'messages']].map(([t, n, l]) => `<a class="stat" style="text-decoration:none;color:inherit" href="#/${l}"><b>${n}</b>${t}</a>`).join('')}</div>
+    <div class="card"><b>Quick jobs</b><p><a class="btn" href="#/hen/new">Add a hen</a> <a class="btn" href="#/chick/new">Add a chick</a> <a class="btn sec" href="#/countdown">Start a countdown</a> <a class="btn sec" href="#/story/new">Write a notice-board post</a> <a class="btn ghost" href="#/content">Change a link or picture</a> <a class="btn ghost" href="#/cams">Change a camera</a></p></div>`);
 };
 
 /* ---------- hens ---------- */
-ROUTES.hens = async () => {
-  const rows = await must(sb.from('web_hens').select('*').order('sort'));
-  shell('hens', `<h2>Hens</h2><p class="hint">Each hen has its own page and appears on the home slider and Our Hens.</p><p><a class="btn" href="#/hen/new">+ Add a hen</a></p>
-    <table><tr><th></th><th>Name</th><th>Title</th><th>Order</th><th>Shown</th><th></th></tr>${rows.map(h => `<tr><td><img class="thumb" src="${esc(imgSrc(h.image_url))}" alt=""></td><td><b>${esc(h.name)}</b></td><td>${esc(h.title)}</td><td>${h.sort}</td><td>${h.published ? '<span class="pill">Yes</span>' : '<span class="pill g">Hidden</span>'}</td><td><a class="btn sm" href="#/hen/${h.id}">Edit</a></td></tr>`).join('')}</table>`);
+const KIND = { hen: { table: 'web_hens', list: 'hens', one: 'hen', Title: 'Hens', tag: 'Healthy Happy Hen♡' }, chick: { table: 'web_chicks', list: 'chicks', one: 'chick', Title: 'Chicks', tag: 'Little chick♡' } };
+const listRoute = k => async () => {
+  const K = KIND[k];
+  const rows = await must(sb.from(K.table).select('*').order('sort'));
+  shell(K.list, `<h2>${K.Title}</h2><p class="hint">${k === 'hen' ? 'Each hen has its own page and appears on the home slider and Our Hens.' : 'Each chick gets its own card and page. The menu count updates by itself.'}</p><p><a class="btn" href="#/${k}/new">+ Add a ${k}</a></p>
+    <table><tr><th></th><th>Name</th><th>Title</th><th>Order</th><th>Shown</th><th></th></tr>${rows.map(h => `<tr><td><img class="thumb" src="${esc(imgSrc(h.image_url))}" alt=""></td><td><b>${esc(h.name)}</b></td><td>${esc(h.title)}</td><td>${h.sort}</td><td>${h.published ? '<span class="pill">Yes</span>' : '<span class="pill g">Hidden</span>'}</td><td><a class="btn sm" href="#/${k}/${h.id}">Edit</a></td></tr>`).join('') || `<tr><td colspan=6>No ${K.list} yet.</td></tr>`}</table>`);
 };
-ROUTES.hen = async id => {
+ROUTES.hens = listRoute('hen'); ROUTES.chicks = listRoute('chick');
+const editRoute = k => async id => {
+  const K = KIND[k];
   const isNew = id === 'new';
-  const h = isNew ? { name: '', title: '', tagline: 'Healthy Happy Hen♡', image_url: '', hero_url: '', body_html: '', gallery: [], sort: 1000, published: true } : (await must(sb.from('web_hens').select('*').eq('id', id).single()));
+  const h = isNew ? { name: '', title: '', tagline: K.tag, image_url: '', hero_url: '', body_html: '', gallery: [], sort: 1000, published: true } : (await must(sb.from(K.table).select('*').eq('id', id).single()));
   let gallery = [...(h.gallery || [])];
-  shell('hens', `<h2>${isNew ? 'Add a hen' : 'Edit ' + esc(h.name)}</h2><p class="hint"><a href="#/hens">← all hens</a></p><div class="card"><form id="f">
+  shell(K.list, `<h2>${isNew ? 'Add a ' + k : 'Edit ' + esc(h.name)}</h2><p class="hint"><a href="#/${K.list}">← all ${K.list}</a></p><div class="card"><form id="f">
     <div class="row"><div><label>Name</label><input name="name" value="${esc(h.name)}" required></div><div><label>Short title (under the name)</label><input name="title" value="${esc(h.title)}" placeholder="Meet … – Our …"></div></div>
     <label>Line under her name on her page</label><input name="tagline" value="${esc(h.tagline)}">
     <label>Her story</label><textarea name="body_html" rows="10">${esc(h.body_html)}</textarea>
@@ -92,7 +99,7 @@ ROUTES.hen = async id => {
     <label>Small picture (slider and list)</label><div class="imgs" id="card"></div><button type="button" class="btn sm ghost" id="upCard">Choose picture</button>
     <label>Big picture (her page)</label><div class="imgs" id="hero"></div><button type="button" class="btn sm ghost" id="upHero">Choose picture</button>
     <label>Photo gallery</label><div class="imgs" id="gal"></div><button type="button" class="btn sm ghost" id="upGal">Add pictures</button>
-    <p style="margin-top:24px"><button class="btn">${isNew ? 'Add hen' : 'Save changes'}</button> ${isNew ? '' : '<button type="button" class="btn red" id="del">Delete</button>'}</p></form></div>`);
+    <p style="margin-top:24px"><button class="btn">${isNew ? 'Add ' + k : 'Save changes'}</button> ${isNew ? '' : '<button type="button" class="btn red" id="del">Delete</button>'}</p></form></div>`);
   const paint = () => {
     $('#card').innerHTML = h.image_url ? `<img class="thumb big" src="${esc(imgSrc(h.image_url))}">` : '<i>none</i>';
     $('#hero').innerHTML = h.hero_url ? `<img class="thumb big" src="${esc(imgSrc(h.hero_url))}">` : '<i>none</i>';
@@ -106,12 +113,13 @@ ROUTES.hen = async id => {
     e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
     const row = { name: f.name.trim(), title: f.title.trim(), tagline: f.tagline.trim(), body_html: f.body_html, sort: +f.sort || 0, published: !!f.published, image_url: h.image_url || h.hero_url, hero_url: h.hero_url || h.image_url, gallery };
     try {
-      if (isNew) { row.slug = slugify(row.title || 'meet-' + row.name); await must(sb.from('web_hens').insert(row)); location.hash = '#/hens'; }
-      else { await must(sb.from('web_hens').update(row).eq('id', id)); note('Saved. The website shows it within a minute.'); }
+      if (isNew) { row.slug = slugify(row.title || 'meet-' + row.name); await must(sb.from(K.table).insert(row)); location.hash = '#/' + K.list; }
+      else { await must(sb.from(K.table).update(row).eq('id', id)); note('Saved. The website shows it within a minute.'); }
     } catch (er) { note(er.message, false); }
   };
-  if (!isNew) $('#del').onclick = async () => { if (confirm(`Delete ${h.name} for good?`)) { await must(sb.from('web_hens').delete().eq('id', id)); location.hash = '#/hens'; } };
+  if (!isNew) $('#del').onclick = async () => { if (confirm(`Delete ${h.name} for good?`)) { await must(sb.from(K.table).delete().eq('id', id)); location.hash = '#/' + K.list; } };
 };
+ROUTES.hen = editRoute('hen'); ROUTES.chick = editRoute('chick');
 
 /* ---------- notice board posts ---------- */
 ROUTES.stories = async () => {
@@ -140,12 +148,12 @@ ROUTES.story = async id => {
 /* ---------- cameras ---------- */
 ROUTES.cams = async () => {
   const rows = await must(sb.from('web_cams').select('*').order('sort'));
-  const tier = t => `<select data-f="tier">${[['public', 'Everyone'], ['free', 'Free access + Premium'], ['premium', 'Premium only']].map(([v, l]) => `<option value="${v}" ${t === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-  shell('cams', `<h2>Cameras</h2><p class="hint">Paste a YouTube link or the 11-letter id. Who can watch is enforced by the database, not just hidden on the page.</p>
-    <table id="t"><tr><th>Name</th><th>YouTube link / id</th><th>Who can watch</th><th>Order</th><th>On</th><th></th></tr>${rows.map(c => `<tr data-id="${c.id}"><td><input data-f="title" value="${esc(c.title)}"></td><td><input data-f="youtube_id" value="${esc(c.youtube_id)}"></td><td>${tier(c.tier)}</td><td style="width:80px"><input data-f="sort" type="number" value="${c.sort}"></td><td><input type="checkbox" data-f="active" ${c.active ? 'checked' : ''}></td><td><a href="https://www.youtube.com/watch?v=${esc(c.youtube_id)}" target="_blank" rel="noopener">test</a> <button class="btn red sm" data-del>×</button></td></tr>`).join('')}</table>
+  const tier = t => `<select data-f="tier">${[['public', 'Everyone, no account'], ['free', 'Free accounts + Premium'], ['premium', 'Premium only']].map(([v, l]) => `<option value="${v}" ${t === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  shell('cams', `<h2>Cameras</h2><p class="hint">Paste a YouTube link (or its 11-letter id), or paste the embed code from another camera service. Who can watch is enforced by the database: the link is only sent to people allowed to see it.</p>
+    <table id="t"><tr><th>Name</th><th>YouTube link / id</th><th>…or embed code</th><th>Who can watch</th><th>Order</th><th>On</th><th></th></tr>${rows.map(c => `<tr data-id="${c.id}"><td><input data-f="title" value="${esc(c.title)}"></td><td><input data-f="youtube_id" value="${esc(c.youtube_id)}"></td><td><input data-f="embed_html" value="${esc(c.embed_html || '')}" placeholder="<iframe src=…>" spellcheck="false"></td><td>${tier(c.tier)}</td><td style="width:80px"><input data-f="sort" type="number" value="${c.sort}"></td><td><input type="checkbox" data-f="active" ${c.active ? 'checked' : ''}></td><td><a href="https://www.youtube.com/watch?v=${esc(c.youtube_id)}" target="_blank" rel="noopener">test</a> <button class="btn red sm" data-del>×</button></td></tr>`).join('')}</table>
     <p><button class="btn sec" id="add">+ Add camera</button></p>`);
   const save = async tr => {
-    const g = f => $(`[data-f=${f}]`, tr); const row = { title: g('title').value.trim(), youtube_id: ytId(g('youtube_id').value), tier: g('tier').value, sort: +g('sort').value || 0, active: g('active').checked };
+    const g = f => $(`[data-f=${f}]`, tr); const row = { title: g('title').value.trim(), youtube_id: g('youtube_id').value.trim() ? ytId(g('youtube_id').value) : '', embed_html: g('embed_html').value.trim(), tier: g('tier').value, sort: +g('sort').value || 0, active: g('active').checked };
     g('youtube_id').value = row.youtube_id;
     try { await must(sb.from('web_cams').update(row).eq('id', tr.dataset.id)); note('Saved'); } catch (e) { note(e.message, false); }
   };
@@ -198,30 +206,57 @@ async function syncContent() {
 
 /* ---------- members ---------- */
 ROUTES.members = async () => {
-  const ms = await must(sb.from('web_memberships').select('*').order('updated_at', { ascending: false }).limit(300));
+  const ms = await must(sb.from('web_memberships').select('*').eq('tier', 'premium').order('updated_at', { ascending: false }).limit(500));
   const ids = ms.map(m => m.user_id);
   const profs = ids.length ? await must(sb.from('profiles').select('id,email,full_name').in('id', ids)) : [];
   const by = Object.fromEntries(profs.map(p => [p.id, p]));
   const pend = await must(sb.from('web_pending_members').select('*').order('created_at', { ascending: false }));
   const now = Date.now();
-  const status = m => m.tier === 'premium' ? ((m.status === 'active' || m.status === 'trialing' || new Date(m.current_period_end) > now) ? '<span class="pill">Premium</span>' : '<span class="pill g">Premium ended</span>') : (new Date(m.free_until) > now ? '<span class="pill o">Free access</span>' : '<span class="pill g">Free ended</span>');
-  shell('members', `<h2>Members</h2><p class="hint">Premium members who pay by card are updated automatically by Stripe.</p>
-    <div class="card"><b>Give or remove access</b><form id="g" class="row"><div><label>Their email</label><input name="email" type="email" required placeholder="name@example.com"></div>
-    <div><label>Access</label><select name="what"><option value="premium30">Premium for 30 days (gift)</option><option value="premium365">Premium for 1 year (gift)</option><option value="free5">5 days free access</option><option value="none">Remove access</option></select></div><div><button class="btn">Apply</button></div></form></div>
-    <table><tr><th>Member</th><th>Plan</th><th>Until</th><th>From</th></tr>${ms.map(m => `<tr><td><b>${esc(by[m.user_id]?.full_name || '')}</b><br>${esc(by[m.user_id]?.email || m.user_id)}</td><td>${status(m)}${m.cancel_at_period_end ? ' <span class="pill o">cancelling</span>' : ''}</td><td>${esc((m.tier === 'premium' ? m.current_period_end : m.free_until)?.slice(0, 10) || '')}</td><td>${esc(m.source)}</td></tr>`).join('') || '<tr><td colspan=4>No members yet.</td></tr>'}</table>
-    ${pend.length ? `<h3>Paying on the old site, not logged in here yet (${pend.length})</h3><table><tr><th>Email</th><th>Status</th><th>Paid until</th></tr>${pend.map(p => `<tr><td>${esc(p.email)}</td><td>${esc(p.status)}</td><td>${esc(p.current_period_end?.slice(0, 10) || '')}</td></tr>`).join('')}</table><p class="hint">They get Premium automatically the first time they log in with this email.</p>` : ''}`);
+  const live = m => m.status === 'active' || m.status === 'trialing' || new Date(m.current_period_end) > now;
+  const until = m => m.current_period_end ? m.current_period_end.slice(0, 10) : (live(m) ? 'no end' : '');
+  const how = s => ({ web: 'Paid by card', wordpress: 'Paid on old site', admin: 'Given by you' }[s] || s);
+  shell('members', `<h2>Members</h2><p class="hint">Two plans: everyone with an account is Free. Premium is paid by card (Stripe keeps it up to date) or given by you here.</p>
+    <div class="card"><b>Give or remove Premium</b><p class="hint">Works even if they have no account yet: they get Premium the first time they log in with this email (Google or email).</p>
+    <form id="g" class="row"><div><label>Their email</label><input name="email" type="email" required placeholder="name@gmail.com"></div>
+    <div><label>Premium</label><select name="what"><option value="forever">Premium, no end date</option><option value="30">Premium for 1 month</option><option value="365">Premium for 1 year</option><option value="none">Remove Premium</option></select></div><div><button class="btn">Apply</button></div></form></div>
+    <table><tr><th>Member</th><th>Status</th><th>Until</th><th>How</th></tr>${ms.map(m => `<tr><td><b>${esc(by[m.user_id]?.full_name || '')}</b><br>${esc(by[m.user_id]?.email || m.user_id)}</td><td>${live(m) ? '<span class="pill">Premium</span>' : '<span class="pill g">Ended</span>'}${m.cancel_at_period_end && m.stripe_subscription ? ' <span class="pill o">cancelling</span>' : ''}</td><td>${esc(until(m))}</td><td>${esc(how(m.source))}</td></tr>`).join('') || '<tr><td colspan=4>No Premium members yet.</td></tr>'}</table>
+    ${pend.length ? `<h3>Waiting for their first log in (${pend.length})</h3><table><tr><th>Email</th><th>Until</th><th>How</th><th></th></tr>${pend.map(p => `<tr><td>${esc(p.email)}</td><td>${esc(p.current_period_end?.slice(0, 10) || 'no end')}</td><td>${esc(how(p.source))}</td><td>${p.source === 'admin' ? `<button class="btn sm red" data-unpend="${esc(p.email)}">Remove</button>` : ''}</td></tr>`).join('')}</table><p class="hint">They get Premium automatically the first time they log in with this email.</p>` : ''}`);
+  $$('[data-unpend]').forEach(b => (b.onclick = async () => { await must(sb.from('web_pending_members').delete().eq('email', b.dataset.unpend)); render(); }));
   $('#g').onsubmit = async e => {
-    e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
+    e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); const email = f.email.trim().toLowerCase();
     try {
-      const p = (await must(sb.from('profiles').select('id').ilike('email', f.email.trim()).limit(1)))[0];
-      if (!p) throw new Error('No account with that email yet. They need to sign up first.');
-      const day = 864e5, iso = d => new Date(Date.now() + d * day).toISOString();
-      const row = { user_id: p.id, source: 'admin', updated_at: new Date().toISOString() };
-      if (f.what === 'premium30' || f.what === 'premium365') Object.assign(row, { tier: 'premium', status: 'canceled', current_period_end: iso(f.what === 'premium30' ? 30 : 365), cancel_at_period_end: true });
-      else if (f.what === 'free5') Object.assign(row, { tier: 'free', status: 'active', free_until: iso(5) });
-      else Object.assign(row, { tier: 'free', status: 'inactive', free_until: new Date(0).toISOString(), current_period_end: null });
-      await must(sb.from('web_memberships').upsert(row, { onConflict: 'user_id' })); note('Done.'); render();
+      const end = f.what === 'forever' || f.what === 'none' ? null : new Date(now + +f.what * 864e5).toISOString();
+      const p = (await must(sb.from('profiles').select('id').ilike('email', email).limit(1)))[0];
+      if (f.what === 'none') {
+        if (p) await must(sb.from('web_memberships').upsert({ user_id: p.id, tier: 'free', status: 'inactive', current_period_end: null, cancel_at_period_end: false, source: 'admin', updated_at: new Date().toISOString() }, { onConflict: 'user_id' }));
+        await must(sb.from('web_pending_members').delete().eq('email', email));
+        note(p ? 'Premium removed. If they pay by card, cancel the subscription in Stripe too.' : 'Removed.');
+      } else {
+        const row = { tier: 'premium', status: end ? 'canceled' : 'active', current_period_end: end, cancel_at_period_end: !!end, source: 'admin' };
+        if (p) await must(sb.from('web_memberships').upsert({ user_id: p.id, ...row, updated_at: new Date().toISOString() }, { onConflict: 'user_id' }));
+        else await must(sb.from('web_pending_members').upsert({ email, status: row.status, current_period_end: end, cancel_at_period_end: !!end, source: 'admin' }, { onConflict: 'email' }));
+        note(p ? 'Done. They have Premium now.' : 'Saved. They get Premium when they first log in with this email.');
+      }
+      render();
     } catch (er) { note(er.message, false); }
+  };
+};
+
+/* ---------- countdown on the home page ---------- */
+ROUTES.countdown = async () => {
+  const keys = ['setting.countdown_to', 'setting.countdown_title', 'setting.countdown_done'];
+  const rows = await must(sb.from('web_content').select('key,value,default_value').in('key', keys));
+  const v = k => { const r = rows.find(x => x.key === k); return r ? (r.value || r.default_value) : ''; };
+  const local = iso => { const d = new Date(iso); if (isNaN(d)) return ''; d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+  shell('countdown', `<h2>Countdown</h2><p class="hint">The countdown next to the incubator camera on the home page. Times are your computer's time.</p>
+    <div class="card"><form id="f"><label>Counts down to</label><input type="datetime-local" name="to" value="${esc(local(v(keys[0])))}" required>
+    <label>Heading</label><input name="title" value="${esc(v(keys[1]))}">
+    <label>Text when it reaches zero</label><input name="done" value="${esc(v(keys[2]))}">
+    <p style="margin-top:20px"><button class="btn">Start countdown</button></p></form></div>`);
+  $('#f').onsubmit = async e => {
+    e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
+    const vals = { [keys[0]]: new Date(f.to).toISOString(), [keys[1]]: f.title.trim(), [keys[2]]: f.done.trim() };
+    try { for (const k of keys) await must(sb.from('web_content').update({ value: vals[k], updated_at: new Date().toISOString() }).eq('key', k)); note('Countdown started. The home page shows it within a minute.'); } catch (er) { note(er.message, false); }
   };
 };
 
