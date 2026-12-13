@@ -36,7 +36,7 @@ function pickFiles(multiple = false) {
 }
 
 /* ---------- shell + router ---------- */
-const NAV = [['home', 'Home'], ['countdown', 'Countdown'], ['hens', 'Hens'], ['chicks', 'Chicks'], ['stories', 'Notice board'], ['cams', 'Cameras'], ['content', 'Pages & links'], ['members', 'Members'], ['messages', 'Messages'], ['settings', 'Payments (Stripe)']];
+const NAV = [['home', 'Home'], ['countdown', 'Countdown'], ['hens', 'Hens'], ['chicks', 'Chicks'], ['gallery', 'Kids corner gallery'], ['stories', 'Notice board'], ['cams', 'Cameras'], ['content', 'Pages & links'], ['members', 'Members'], ['messages', 'Messages'], ['settings', 'Payments (Stripe)']];
 function shell(active, html) {
   app.innerHTML = `<div class="shell"><nav class="side"><h1>Little Chick Nest<small>Website admin</small></h1>
     <div class="switch" role="group" aria-label="Which admin"><span aria-current="page">LCN website</span><a href="${SHOP_ADMIN}">Shop</a></div>
@@ -74,7 +74,7 @@ ROUTES.home = async () => {
     count('profiles'), count('contact_messages', r => r.eq('is_read', false)), count('newsletter_subscribers')]);
   shell('home', `<h2>Welcome back</h2><p class="hint">Everything for littlechicknest.com in one place.</p>
     <div class="grid">${[['Hens', hens, 'hens'], ['Notice board posts', stories, 'stories'], ['Cameras', cams, 'cams'], ['Premium members', prem, 'members'], ['Accounts (free + premium)', free, 'members'], ['Unread messages', msgs, 'messages'], ['Newsletter sign-ups', subs, 'messages']].map(([t, n, l]) => `<a class="stat" style="text-decoration:none;color:inherit" href="#/${l}"><b>${n}</b>${t}</a>`).join('')}</div>
-    <div class="card"><b>Quick jobs</b><p><a class="btn" href="#/hen/new">Add a hen</a> <a class="btn" href="#/chick/new">Add a chick</a> <a class="btn sec" href="#/countdown">Start a countdown</a> <a class="btn sec" href="#/story/new">Write a notice-board post</a> <a class="btn ghost" href="#/content">Change a link or picture</a> <a class="btn ghost" href="#/cams">Change a camera</a></p></div>`);
+    <div class="card"><b>Quick jobs</b><p><a class="btn" href="#/hen/new">Add a hen</a> <a class="btn" href="#/chick/new">Add a chick</a> <a class="btn sec" href="#/gallery">Add chick pictures to Kids corner</a> <a class="btn sec" href="#/countdown">Start a countdown</a> <a class="btn sec" href="#/story/new">Write a notice-board post</a> <a class="btn ghost" href="#/content">Change a link or picture</a> <a class="btn ghost" href="#/cams">Change a camera</a></p></div>`);
 };
 
 /* ---------- hens ---------- */
@@ -145,10 +145,28 @@ ROUTES.story = async id => {
   if (!isNew) $('#del').onclick = async () => { if (confirm('Delete this post?')) { await must(sb.from('web_stories').delete().eq('id', id)); location.hash = '#/stories'; } };
 };
 
+/* ---------- kids corner gallery (chick pictures shown on the Kids corner page) ---------- */
+ROUTES.gallery = async () => {
+  const rows = await must(sb.from('web_gallery').select('*').order('sort').order('created_at'));
+  shell('gallery', `<h2>Kids corner gallery</h2><p class="hint">Chick pictures for the Kids corner page. Add as many as you like; visitors tap a picture to see it big. Changes save by themselves.</p>
+    <p><button class="btn" id="add">+ Add pictures</button></p>
+    ${rows.length ? `<table><tr><th></th><th>Words under the picture (optional)</th><th>Order</th><th>Shown</th><th></th></tr>${rows.map(r => `<tr data-id="${r.id}"><td><img class="thumb" src="${esc(r.image_url)}" alt=""></td><td><input data-f="caption" maxlength="200" value="${esc(r.caption)}" placeholder="e.g. Day 3: first wobbly steps"></td><td style="width:96px"><input data-f="sort" type="number" value="${r.sort}"></td><td><input type="checkbox" data-f="published" ${r.published ? 'checked' : ''}></td><td><button class="btn red sm" data-del>Delete</button></td></tr>`).join('')}</table>` : '<div class="card"><p>No pictures yet. Press <b>+ Add pictures</b> and pick one or more photos.</p></div>'}`);
+  $('#add').onclick = async () => {
+    const files = await pickFiles(true); if (!files.length) return;
+    let sort = (rows.at(-1)?.sort || 0);
+    try { for (const [i, f] of files.entries()) { note(`Uploading ${i + 1} of ${files.length}…`); await must(sb.from('web_gallery').insert({ image_url: await upload(f), sort: (sort += 10) })); } note('Added.'); render(); } catch (e) { note(e.message, false); }
+  };
+  $$('tr[data-id]').forEach(tr => {
+    const g = f => $(`[data-f=${f}]`, tr);
+    $$('input', tr).forEach(i => (i.onchange = async () => { try { await must(sb.from('web_gallery').update({ caption: g('caption').value.trim(), sort: +g('sort').value || 0, published: g('published').checked }).eq('id', tr.dataset.id)); note('Saved'); } catch (e) { note(e.message, false); } }));
+    $('[data-del]', tr).onclick = async () => { if (confirm('Delete this picture?')) { try { await must(sb.from('web_gallery').delete().eq('id', tr.dataset.id)); render(); } catch (e) { note(e.message, false); } } };
+  });
+};
+
 /* ---------- cameras ---------- */
 ROUTES.cams = async () => {
   const rows = await must(sb.from('web_cams').select('*').order('sort'));
-  const tier = t => `<select data-f="tier">${[['public', 'Everyone, no account'], ['free', 'Free accounts + Premium'], ['premium', 'Premium only']].map(([v, l]) => `<option value="${v}" ${t === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  const tier = t => `<select data-f="tier">${[['public', 'Everyone (no sign-up)'], ['premium', 'Premium only']].map(([v, l]) => `<option value="${v}" ${(t === 'free' ? 'public' : t) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
   shell('cams', `<h2>Cameras</h2><p class="hint">Paste a YouTube link (or its 11-letter id), or paste the embed code from another camera service. Who can watch is enforced by the database: the link is only sent to people allowed to see it.</p>
     <table id="t"><tr><th>Name</th><th>YouTube link / id</th><th>…or embed code</th><th>Who can watch</th><th>Order</th><th>On</th><th></th></tr>${rows.map(c => `<tr data-id="${c.id}"><td><input data-f="title" value="${esc(c.title)}"></td><td><input data-f="youtube_id" value="${esc(c.youtube_id)}"></td><td><input data-f="embed_html" value="${esc(c.embed_html || '')}" placeholder="<iframe src=…>" spellcheck="false"></td><td>${tier(c.tier)}</td><td style="width:80px"><input data-f="sort" type="number" value="${c.sort}"></td><td><input type="checkbox" data-f="active" ${c.active ? 'checked' : ''}></td><td><a href="https://www.youtube.com/watch?v=${esc(c.youtube_id)}" target="_blank" rel="noopener">test</a> <button class="btn red sm" data-del>×</button></td></tr>`).join('')}</table>
     <p><button class="btn sec" id="add">+ Add camera</button></p>`);
