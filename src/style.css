@@ -69,3 +69,5 @@ details>summary{cursor:pointer;padding:16px 20px;font-weight:700;font-size:18px;
 .prev div{position:relative}.prev b{display:block;font:600 34px/1.15 Georgia,serif;margin-bottom:10px;overflow-wrap:anywhere}.prev span{white-space:pre-line;overflow-wrap:anywhere}
 .btn{font-size:16px;font-weight:700}.btn.sm{font-size:14px}
 .side .switch a{color:#3d3a33;margin:0;padding:7px 10px;border-radius:999px}.side .switch a:hover{background:none;color:var(--orange)}
+.side .num{display:inline-block;min-width:22px;padding:1px 7px;border-radius:99px;background:#fff;color:#b83e05;font-size:13px;text-align:center}
+a.pill{text-decoration:none;margin-top:5px}a.pill:hover{text-decoration:underline}
