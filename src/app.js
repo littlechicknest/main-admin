@@ -72,8 +72,9 @@ function shell(active, html) {
 }
 /** The number of people waiting for their money, next to "Affiliates" in the menu. */
 async function payoutBadge() {
+  const a = $('.side a[href="#/affiliates"]');
   const { count } = await sb.from('web_affiliate_payouts').select('id', { count: 'exact', head: true }).eq('status', 'pending');
-  const a = $('.side a[href="#/affiliates"]'); if (!a || !count) return;
+  if (!a?.isConnected || !count) return; // the page was drawn again meanwhile: that one asks for itself
   $('.num', a)?.remove(); a.insertAdjacentHTML('beforeend', ` <span class="num" aria-label="${count} waiting for a payout">${count}</span>`);
 }
 const ROUTES = {};
@@ -271,11 +272,10 @@ ROUTES.members = async () => {
   const by = Object.fromEntries(profs.map(p => [p.id, p]));
   const pend = await must(sb.from('web_pending_members').select('*').order('created_at', { ascending: false }));
   const events = await must(sb.from('web_subscription_events').select('*').order('at', { ascending: false }).limit(1000));
-  const [refs, affs] = await Promise.all([must(sb.from('web_referrals').select('user_id,affiliate_id').limit(5000)), must(sb.from('web_affiliates').select('user_id').limit(5000))]);
-  const inviter = Object.fromEntries(refs.map(r => [r.user_id, r.affiliate_id])), invites = {}; for (const r of refs) invites[r.affiliate_id] = (invites[r.affiliate_id] || 0) + 1;
-  const isAff = new Set(affs.map(a => a.user_id)), hosts = [...new Set(ids.map(id => inviter[id]).filter(Boolean))];
-  const host = Object.fromEntries((hosts.length ? await must(sb.from('profiles').select('id,email,full_name').in('id', hosts)) : []).map(p => [p.id, p.full_name || p.email]));
-  const badges = id => (inviter[id] ? `<a class="pill o" href="#/affiliates/${inviter[id]}">Invited by: ${esc(host[inviter[id]] || 'someone')}</a> ` : '') + (isAff.has(id) ? `<a class="pill" href="#/affiliates/${id}">Invites: ${invites[id] || 0}</a>` : '');
+  let refs = [], affs = [], noBadges = ''; // only for the badges: this page must open without them too
+  try { [refs, affs] = await Promise.all([ids.length ? must(sb.from('web_referrals').select('user_id,affiliate_id').in('user_id', ids)) : [], must(sb.rpc('web_admin_affiliates'))]); } catch (e) { noBadges = e.message; }
+  const inviter = Object.fromEntries(refs.map(r => [r.user_id, r.affiliate_id])), aff = Object.fromEntries(affs.map(a => [a.user_id, a]));
+  const badges = id => (inviter[id] ? `<a class="pill o" href="#/affiliates/${inviter[id]}">Invited by: ${esc(aff[inviter[id]]?.name || aff[inviter[id]]?.email || 'someone')}</a> ` : '') + (aff[id] ? `<a class="pill" href="#/affiliates/${id}">Invites: ${aff[id].signups}</a>` : '');
   const now = Date.now();
   const day = d => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
   const cash = (n, cur = 'gbp') => (n == null ? '' : new Intl.NumberFormat('en-GB', { style: 'currency', currency: (cur || 'gbp').toUpperCase() }).format(n));
@@ -291,7 +291,7 @@ ROUTES.members = async () => {
   const recent = events.filter(e => new Date(e.at) >= month), n = k => recent.filter(e => e.kind === k).length;
   const income = recent.filter(e => ['joined', 'renewed'].includes(e.kind) && e.currency === 'gbp').reduce((t, e) => t + Number(e.amount || 0), 0);
   const stats = [['Paying now', ms.filter(m => state(m)[0] === 'Paying').length], ['Joined this month', n('joined')], ['Cancelled this month', n('cancel_requested')], ['Paid this month', cash(income)]];
-  shell('members', `<h2>Members</h2><p class="hint">Two plans: everyone with an account is Free. Premium is paid by card (Stripe keeps it up to date) or given by you here.</p>
+  shell('members', `<h2>Members</h2><p class="hint">Two plans: everyone with an account is Free. Premium is paid by card (Stripe keeps it up to date) or given by you here.</p>${noBadges ? `<p class="hint">Invite badges could not be loaded just now (${esc(noBadges)}).</p>` : ''}
     <div class="card"><b>Give or remove Premium</b><p class="hint">Works even if they have no account yet: they get Premium the first time they log in with this email (Google or email).</p>
     <form id="g" class="row"><div><label>Their email</label><input name="email" type="email" required placeholder="name@gmail.com"></div>
     <div><label>Premium</label><select name="what"><option value="forever">Premium, no end date</option><option value="30">Premium for 1 month</option><option value="365">Premium for 1 year</option><option value="none">Remove Premium</option></select></div><div><button class="btn">Apply</button></div></form></div>
@@ -367,7 +367,7 @@ ROUTES.affiliates = async open => {
     const good = d.invited.filter(x => x.status === 'earned').length;
     shell('affiliates', `<p class="hint"><a href="#/affiliates">← all affiliates</a></p><h2>${esc(a.name || a.email)}</h2><p class="hint">${esc(a.email)} · code ${esc(a.code)} · joined ${day(a.created_at)} ${a.blocked ? '<span class="pill r">Paused</span>' : ''}</p>
       <div class="grid">${[['Sign-ups', a.signups], ['Paid for Premium', a.converted], ['Pending', gbp(a.pending)], ['Available', gbp(a.available)], ['Withdrawn', gbp(a.withdrawn)]].map(([t, v]) => `<div class="stat"><b>${esc(v)}</b>${t}</div>`).join('')}</div>
-      ${d.payouts.filter(p => p.status === 'pending').map(p => `<div class="card" style="border-color:#fb5b12"><b>Asked for ${gbp(p.amount_gbp)} via ${via(p.method)}</b><p>1. Check the people below: ${good} good £1.00 reward${good === 1 ? '' : 's'} in total, ${gbp(a.withdrawn)} already paid out.<br>2. Send ${gbp(p.amount_gbp)} to <b>${esc(p.destination)}</b>.<br>3. Press "Mark as paid".</p><button class="btn" data-pay="${p.id}">Mark as paid</button> <button class="btn ghost" data-no="${p.id}">Refuse</button></div>`).join('')}
+      ${d.payouts.filter(p => p.status === 'pending').map(p => `<div class="card" style="border-color:#fb5b12"><b>Asked for ${gbp(p.amount_gbp)} via ${via(p.method)}</b><p>1. Check the people below: ${good} good £1.00 reward${good === 1 ? '' : 's'} in total, ${gbp(a.withdrawn)} already paid out.<br>2. Look in ${via(p.method)} for the note <b>LCN-${esc(p.id.slice(0, 8))}</b>. If it is there, somebody already sent it: go to step 4.<br>3. Send ${gbp(p.amount_gbp)} to <b>${esc(p.destination)}</b> with the note <b>LCN-${esc(p.id.slice(0, 8))}</b>.<br>4. Press "Mark as paid" straight away.</p><button class="btn" data-pay="${p.id}">Mark as paid</button> <button class="btn ghost" data-no="${p.id}">Refuse</button></div>`).join('')}
       <h3>People they invited (${d.invited.length})</h3><div class="wide"><table><tr><th>Person</th><th>Signed up</th><th>Paid on</th><th>Reward</th><th>Why</th><th>Stripe invoice</th><th></th></tr>${d.invited.map(x => { const [t, c] = COM(x); return `<tr><td><b>${esc(x.name || '')}</b><br>${esc(x.email || 'Account deleted')}</td><td>${day(x.at)}</td><td>${day(x.paid_at)}</td><td><span class="pill ${c}">${t}</span></td><td>${esc(x.note || '')}</td><td>${x.tx ? `<a href="https://dashboard.stripe.com/invoices/${encodeURIComponent(x.tx)}" target="_blank" rel="noopener">${esc(x.tx)}</a>` : ''}</td><td>${x.id ? (x.status !== 'earned' ? `<button class="btn sm" data-ok="${x.id}">Approve</button> ` : '') + (x.status !== 'clawed_back' ? `<button class="btn sm red" data-bad="${x.id}">Take back</button>` : '') : ''}</td></tr>`; }).join('') || '<tr><td colspan=7>Nobody yet.</td></tr>'}</table></div>
       <h3>Payouts</h3><div class="wide"><table><tr><th>Asked</th><th>Amount</th><th>To</th><th>Status</th><th>Paid on</th><th>Note</th></tr>${d.payouts.map(p => `<tr><td>${day(p.created_at)}</td><td>${gbp(p.amount_gbp)}</td><td>${via(p.method)}: ${esc(p.destination)}</td><td><span class="pill ${PAY[p.status][1]}">${PAY[p.status][0]}</span></td><td>${day(p.paid_at)}</td><td>${esc(p.admin_note)}</td></tr>`).join('') || '<tr><td colspan=6>None yet.</td></tr>'}</table></div>
       <p><button class="btn ${a.blocked ? 'sec' : 'red'}" id="block">${a.blocked ? 'Let them earn again' : 'Pause this affiliate'}</button></p>`);
