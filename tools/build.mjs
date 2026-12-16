@@ -1,7 +1,7 @@
 import fs from 'fs';
 import * as esbuild from 'esbuild';
 
-const SITE_URL = process.env.SITE_URL || 'https://littlechicknest.com/'; // where the public website lives (for the "load pages list" button)
+const SITE_URL = (process.env.SITE_URL || 'https://littlechicknest.com/').replace(/\/*$/, '/'); // where the public website lives (for the "load pages list" button)
 fs.rmSync('dist', { recursive: true, force: true });
 fs.mkdirSync('dist', { recursive: true });
 await esbuild.build({
