@@ -1,16 +1,19 @@
 /* global __SB_URL__, __SB_KEY__, __SITE_URL__ */
 import { createClient } from '@supabase/supabase-js';
 
-// Same Supabase project and the same saved sign-in as the shop admin (both on littlechicknest.github.io), so the LCN/Shop switch needs no second log in.
+// Works at littlechicknest.com/panel-admin/ and, until the move, on GitHub: the address it is opened on decides where its links go.
+// Both admins share one address and one Supabase project, so the LCN/Shop switch needs no second log in.
+const ON_DOMAIN = /(^|\.)littlechicknest\.com$/.test(location.hostname);
+const SITE = ON_DOMAIN ? location.origin + '/' : __SITE_URL__;
 const sb = createClient(__SB_URL__, __SB_KEY__, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
-const SHOP_ADMIN = 'https://littlechicknest.github.io/admin/';
+const SHOP_ADMIN = ON_DOMAIN ? '/panel-admin/shop/' : 'https://littlechicknest.github.io/admin/';
 const app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const $ = (s, r = app) => r.querySelector(s);
 const $$ = (s, r = app) => [...r.querySelectorAll(s)];
 const slugify = s => s.toLowerCase().normalize('NFKD').replace(/[^\w\s-]/g, '').trim().replace(/[\s_]+/g, '-').replace(/-+/g, '-') || 'item';
 const ytId = v => (String(v).match(/(?:v=|youtu\.be\/|embed\/|live\/)([\w-]{11})/) || String(v).match(/^([\w-]{11})$/) || [])[1] || String(v).trim();
-const imgSrc = u => (!u ? '' : /^(https?:)?\/\//.test(u) ? u : __SITE_URL__ + u.replace(/^\//, ''));
+const imgSrc = u => (!u ? '' : /^(https?:)?\/\//.test(u) ? u : SITE + u.replace(/^\//, ''));
 
 function note(text, ok = true, where = $('#note')) { if (!where) return; where.className = 'msg ' + (ok ? 'ok' : 'err'); where.textContent = text; where.hidden = false; if (ok) setTimeout(() => (where.hidden = true), 3500); }
 async function must(promise) { const r = await promise; if (r.error) throw new Error(r.error.message); return r.data; }
@@ -35,13 +38,21 @@ function pickFiles(multiple = false) {
   return new Promise(res => { const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.multiple = multiple; i.onchange = () => res([...i.files]); i.click(); });
 }
 
+/* ---------- settings kept as one JSON row in web_content (the website reads the same rows) ---------- */
+const setting = async name => { const r = await must(sb.from('web_content').select('value').eq('key', 'setting.' + name).maybeSingle()); try { return JSON.parse(r?.value || '{}'); } catch { return {}; } };
+const saveSetting = async (name, page, v) => {
+  const rows = await must(sb.from('web_content').upsert({ key: 'setting.' + name, page, kind: 'setting', label: name, value: JSON.stringify(v), updated_at: new Date().toISOString() }, { onConflict: 'key' }).select('key'));
+  if (!rows?.length) throw new Error('It was not saved. Please log out, log in again and retry.');
+};
+const toggle = (name, on, text) => `<label class="tog"><input type="checkbox" role="switch" name="${name}" ${on ? 'checked' : ''}><span class="kn" aria-hidden="true"></span><span>${text}</span></label>`;
+
 /* ---------- shell + router ---------- */
-const NAV = [['home', 'Home'], ['countdown', 'Countdown'], ['hens', 'Hens'], ['chicks', 'Chicks'], ['gallery', 'Kids corner gallery'], ['stories', 'Notice board'], ['cams', 'Cameras'], ['content', 'Pages & links'], ['members', 'Members'], ['messages', 'Messages'], ['settings', 'Payments (Stripe)']];
+const NAV = [['home', 'Home'], ['card', 'Home card'], ['maintenance', 'Maintenance'], ['hens', 'Hens'], ['chicks', 'Chicks'], ['gallery', 'Kids corner gallery'], ['stories', 'Notice board'], ['cams', 'Cameras'], ['content', 'Pages & links'], ['members', 'Members'], ['messages', 'Messages'], ['settings', 'Payments (Stripe)']];
 function shell(active, html) {
   app.innerHTML = `<div class="shell"><nav class="side"><h1>Little Chick Nest<small>Website admin</small></h1>
     <div class="switch" role="group" aria-label="Which admin"><span aria-current="page">LCN website</span><a href="${SHOP_ADMIN}">Shop</a></div>
     ${NAV.map(([k, t]) => `<a href="#/${k}" class="${active === k ? 'on' : ''}">${t}</a>`).join('')}
-    <a class="out" href="${esc(__SITE_URL__)}" target="_blank" rel="noopener">View website ↗</a><a class="out" href="#" id="logout">Log out</a></nav>
+    <a class="out" href="${esc(SITE)}" target="_blank" rel="noopener">View website ↗</a><a class="out" href="#" id="logout">Log out</a></nav>
     <main class="main"><div id="note" class="msg" hidden></div>${html}</main></div>`;
   $('#logout').onclick = async e => { e.preventDefault(); await sb.auth.signOut(); location.reload(); };
 }
@@ -72,9 +83,11 @@ ROUTES.home = async () => {
   const [hens, stories, cams, prem, free, msgs, subs] = await Promise.all([
     count('web_hens'), count('web_stories'), count('web_cams'), count('web_memberships', r => r.eq('tier', 'premium').in('status', ['active', 'trialing'])),
     count('profiles'), count('contact_messages', r => r.eq('is_read', false)), count('newsletter_subscribers')]);
+  const maint = await setting('maintenance').catch(() => ({}));
   shell('home', `<h2>Welcome back</h2><p class="hint">Everything for littlechicknest.com in one place.</p>
+    ${maint.on ? '<div class="msg err">Maintenance mode is ON: visitors cannot see the website. <a href="#/maintenance">Switch it off</a></div>' : ''}
     <div class="grid">${[['Hens', hens, 'hens'], ['Notice board posts', stories, 'stories'], ['Cameras', cams, 'cams'], ['Premium members', prem, 'members'], ['Accounts (free + premium)', free, 'members'], ['Unread messages', msgs, 'messages'], ['Newsletter sign-ups', subs, 'messages']].map(([t, n, l]) => `<a class="stat" style="text-decoration:none;color:inherit" href="#/${l}"><b>${n}</b>${t}</a>`).join('')}</div>
-    <div class="card"><b>Quick jobs</b><p><a class="btn" href="#/hen/new">Add a hen</a> <a class="btn" href="#/chick/new">Add a chick</a> <a class="btn sec" href="#/gallery">Add chick pictures to Kids corner</a> <a class="btn sec" href="#/countdown">Start a countdown</a> <a class="btn sec" href="#/story/new">Write a notice-board post</a> <a class="btn ghost" href="#/content">Change a link or picture</a> <a class="btn ghost" href="#/cams">Change a camera</a></p></div>`);
+    <div class="card"><b>Quick jobs</b><p><a class="btn" href="#/hen/new">Add a hen</a> <a class="btn" href="#/chick/new">Add a chick</a> <a class="btn sec" href="#/gallery">Add chick pictures to Kids corner</a> <a class="btn sec" href="#/card">Change the home card</a> <a class="btn sec" href="#/story/new">Write a notice-board post</a> <a class="btn ghost" href="#/content">Change a link or picture</a> <a class="btn ghost" href="#/cams">Change a camera</a></p></div>`);
 };
 
 /* ---------- hens ---------- */
@@ -181,13 +194,14 @@ ROUTES.cams = async () => {
 
 /* ---------- pages & links (every link / picture / text / YouTube id on the website) ---------- */
 let contentTab = 'link', contentQ = '';
+const IN_CARD = new Set(['home.video.81448ad2', 'home.text.d819faa9', 'home.text.741d8529']); // edited under "Home card" now
 ROUTES.content = async () => {
   let rows = await must(sb.from('web_content').select('*').order('sort').limit(2000));
   if (!rows.length) { await syncContent(); rows = await must(sb.from('web_content').select('*').order('sort').limit(2000)); }
   const KINDS = [['link', 'Links'], ['image', 'Pictures'], ['video', 'YouTube videos'], ['text', 'Words']];
   const draw = () => {
     const q = contentQ.toLowerCase();
-    const list = rows.filter(r => r.kind === contentTab && (!q || (r.label + ' ' + r.default_value + ' ' + r.value + ' ' + r.page).toLowerCase().includes(q)));
+    const list = rows.filter(r => !IN_CARD.has(r.key) && r.kind === contentTab && (!q || (r.label + ' ' + r.default_value + ' ' + r.value + ' ' + r.page).toLowerCase().includes(q)));
     const groups = {}; for (const r of list) (groups[r.page] ||= []).push(r);
     $('#list').innerHTML = Object.keys(groups).map(p => `<details ${q ? 'open' : ''}><summary>${esc(p)} <span class="pill g">${groups[p].length}</span></summary>${groups[p].map(r => `<div class="item" data-key="${esc(r.key)}"><div><div class="lab">${esc(r.label)}</div><div class="def">now on site: ${esc(r.value || r.default_value)}</div></div>
       <div>${r.kind === 'image' ? `<img class="thumb" src="${esc(imgSrc(r.value || r.default_value))}"> ` : ''}<input value="${esc(r.value || r.default_value)}" ${r.kind === 'text' ? '' : 'spellcheck="false"'}></div>
@@ -213,7 +227,7 @@ ROUTES.content = async () => {
   draw();
 };
 async function syncContent() {
-  const res = await fetch(__SITE_URL__ + 'content-manifest.json', { cache: 'no-store' });
+  const res = await fetch(SITE + 'content-manifest.json', { cache: 'no-store' });
   if (!res.ok) throw new Error('Could not read the website list. Is the website published?');
   const items = await res.json();
   const keep = new Map((await must(sb.from('web_content').select('key,value').limit(5000))).map(r => [r.key, r.value]));
@@ -229,16 +243,38 @@ ROUTES.members = async () => {
   const profs = ids.length ? await must(sb.from('profiles').select('id,email,full_name').in('id', ids)) : [];
   const by = Object.fromEntries(profs.map(p => [p.id, p]));
   const pend = await must(sb.from('web_pending_members').select('*').order('created_at', { ascending: false }));
+  const events = await must(sb.from('web_subscription_events').select('*').order('at', { ascending: false }).limit(1000));
   const now = Date.now();
-  const live = m => m.status === 'active' || m.status === 'trialing' || new Date(m.current_period_end) > now;
-  const until = m => m.current_period_end ? m.current_period_end.slice(0, 10) : (live(m) ? 'no end' : '');
-  const how = s => ({ web: 'Paid by card', wordpress: 'Paid on old site', admin: 'Given by you' }[s] || s);
+  const day = d => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+  const cash = (n, cur = 'gbp') => (n == null ? '' : new Intl.NumberFormat('en-GB', { style: 'currency', currency: (cur || 'gbp').toUpperCase() }).format(n));
+  const gift = m => !m.stripe_subscription || m.source === 'admin';
+  const live = m => ['active', 'trialing'].includes(m.status) || (m.status === 'canceled' && new Date(m.current_period_end) > now); // same rule as web_tier() in the database
+  const how = s => ({ web: 'Paid by card', stripe: 'Paid by card', wordpress: 'Paid on old site', admin: 'Given by you' }[s] || s);
+  const state = m => gift(m) ? (live(m) ? ['Given by you', ''] : ['Ended', 'g'])
+    : ['past_due', 'unpaid'].includes(m.status) ? ['Payment failed', 'o'] : /^incomplete/.test(m.status) ? ['Did not finish paying', 'g']
+    : live(m) ? (m.cancel_at_period_end || m.status === 'canceled' ? ['Cancelled, still has access', 'o'] : ['Paying', '']) : ['Ended', 'g'];
+  const until = m => !gift(m) && !live(m) && m.status !== "canceled" ? (/^incomplete/.test(m.status) ? "" : "Paused until they pay") : !m.current_period_end ? (live(m) ? 'No end' : '') : (!live(m) ? 'Ended ' : gift(m) || m.cancel_at_period_end || m.status === 'canceled' ? 'Ends ' : 'Renews ') + day(m.ended_at && !live(m) ? m.ended_at : m.current_period_end);
+  const KIND = { joined: ['Joined', ''], renewed: ['Paid again', ''], payment_failed: ['Payment failed', 'o'], cancel_requested: ['Cancelled', 'o'], cancel_undone: ['Changed their mind, staying', ''], ended: ['Premium ended', 'g'] };
+  const month = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  const recent = events.filter(e => new Date(e.at) >= month), n = k => recent.filter(e => e.kind === k).length;
+  const income = recent.filter(e => ['joined', 'renewed'].includes(e.kind) && e.currency === 'gbp').reduce((t, e) => t + Number(e.amount || 0), 0);
+  const stats = [['Paying now', ms.filter(m => state(m)[0] === 'Paying').length], ['Joined this month', n('joined')], ['Cancelled this month', n('cancel_requested')], ['Paid this month', cash(income)]];
   shell('members', `<h2>Members</h2><p class="hint">Two plans: everyone with an account is Free. Premium is paid by card (Stripe keeps it up to date) or given by you here.</p>
     <div class="card"><b>Give or remove Premium</b><p class="hint">Works even if they have no account yet: they get Premium the first time they log in with this email (Google or email).</p>
     <form id="g" class="row"><div><label>Their email</label><input name="email" type="email" required placeholder="name@gmail.com"></div>
     <div><label>Premium</label><select name="what"><option value="forever">Premium, no end date</option><option value="30">Premium for 1 month</option><option value="365">Premium for 1 year</option><option value="none">Remove Premium</option></select></div><div><button class="btn">Apply</button></div></form></div>
-    <table><tr><th>Member</th><th>Status</th><th>Until</th><th>How</th></tr>${ms.map(m => `<tr><td><b>${esc(by[m.user_id]?.full_name || '')}</b><br>${esc(by[m.user_id]?.email || m.user_id)}</td><td>${live(m) ? '<span class="pill">Premium</span>' : '<span class="pill g">Ended</span>'}${m.cancel_at_period_end && m.stripe_subscription ? ' <span class="pill o">cancelling</span>' : ''}</td><td>${esc(until(m))}</td><td>${esc(how(m.source))}</td></tr>`).join('') || '<tr><td colspan=4>No Premium members yet.</td></tr>'}</table>
+    <div class="grid">${stats.map(([t, v]) => `<div class="stat"><b>${esc(v)}</b>${t}</div>`).join('')}</div>
+    <h3>Premium members (${ms.length})</h3>
+    <div class="wide"><table><tr><th>Member</th><th>Status</th><th>Joined</th><th>Last payment</th><th>Renews or ends</th><th>Cancelled on</th></tr>${ms.map(m => { const [t, c] = state(m); return `<tr><td><b>${esc(by[m.user_id]?.full_name || '')}</b><br>${esc(by[m.user_id]?.email || m.user_id)}</td><td><span class="pill ${c}">${t}</span></td><td>${esc(day(m.started_at))}</td><td>${m.last_paid_at ? `${esc(day(m.last_paid_at))}<br><small>${esc(cash(m.last_amount))}</small>` : ''}</td><td>${esc(until(m))}</td><td>${esc(day(m.canceled_at))}</td></tr>`; }).join('') || '<tr><td colspan=6>No Premium members yet.</td></tr>'}</table></div>
+    <h3>What happened</h3><p class="hint">Every join, payment and cancellation, newest first. It fills in by itself from Stripe. ${events.length ? '<button type="button" class="btn sm ghost" id="csv">Download list (Excel)</button>' : ''}</p>
+    <div class="wide"><table><tr><th>When</th><th>Who</th><th>What</th><th>Amount</th><th>Reason</th></tr>${events.slice(0, 200).map(e => `<tr><td>${esc(new Date(e.at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }))}</td><td>${esc(e.email)}</td><td><span class="pill ${KIND[e.kind]?.[1] ?? ''}">${esc(KIND[e.kind]?.[0] ?? e.kind)}</span></td><td>${esc(cash(e.amount, e.currency))}</td><td>${esc(e.detail)}</td></tr>`).join('') || '<tr><td colspan=5>Nothing yet.</td></tr>'}</table></div>
     ${pend.length ? `<h3>Waiting for their first log in (${pend.length})</h3><table><tr><th>Email</th><th>Until</th><th>How</th><th></th></tr>${pend.map(p => `<tr><td>${esc(p.email)}</td><td>${esc(p.current_period_end?.slice(0, 10) || 'no end')}</td><td>${esc(how(p.source))}</td><td>${p.source === 'admin' ? `<button class="btn sm red" data-unpend="${esc(p.email)}">Remove</button>` : ''}</td></tr>`).join('')}</table><p class="hint">They get Premium automatically the first time they log in with this email.</p>` : ''}`);
+  $('#csv')?.addEventListener('click', () => {
+    // a leading = + - @ would run as a formula in Excel
+    const cell = v => `"${String(v ?? '').replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""')}"`;
+    const csv = [['When', 'Email', 'What', 'Amount', 'Currency', 'Reason'], ...events.map(e => [e.at.slice(0, 16).replace('T', ' '), e.email, KIND[e.kind]?.[0] ?? e.kind, e.amount, e.currency?.toUpperCase(), e.detail])].map(r => r.map(cell).join(',')).join('\r\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' })); a.download = 'premium-members.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
   $$('[data-unpend]').forEach(b => (b.onclick = async () => { await must(sb.from('web_pending_members').delete().eq('email', b.dataset.unpend)); render(); }));
   $('#g').onsubmit = async e => {
     e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); const email = f.email.trim().toLowerCase();
@@ -260,22 +296,71 @@ ROUTES.members = async () => {
   };
 };
 
-/* ---------- countdown on the home page ---------- */
-ROUTES.countdown = async () => {
-  const keys = ['setting.countdown_to', 'setting.countdown_title', 'setting.countdown_done'];
-  const rows = await must(sb.from('web_content').select('key,value,default_value').in('key', keys));
-  const v = k => { const r = rows.find(x => x.key === k); return r ? (r.value || r.default_value) : ''; };
-  const local = iso => { const d = new Date(iso); if (isNaN(d)) return ''; d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
-  shell('countdown', `<h2>Countdown</h2><p class="hint">The countdown next to the incubator camera on the home page. Times are your computer's time.</p>
-    <div class="card"><form id="f"><label>Counts down to</label><input type="datetime-local" name="to" value="${esc(local(v(keys[0])))}" required>
-    <label>Heading</label><input name="title" value="${esc(v(keys[1]))}">
-    <label>Text when it reaches zero</label><input name="done" value="${esc(v(keys[2]))}">
-    <p style="margin-top:20px"><button class="btn">Start countdown</button></p></form></div>`);
-  $('#f').onsubmit = async e => {
-    e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
-    const vals = { [keys[0]]: new Date(f.to).toISOString(), [keys[1]]: f.title.trim(), [keys[2]]: f.done.trim() };
-    try { for (const k of keys) await must(sb.from('web_content').update({ value: vals[k], updated_at: new Date().toISOString() }).eq('key', k)); note('Countdown started. The home page shows it within a minute.'); } catch (er) { note(er.message, false); }
+/* ---------- the card on the home page ---------- */
+const localTime = iso => { const d = new Date(iso); if (!iso || isNaN(d)) return ''; d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+ROUTES.card = async () => {
+  const c = { show: true, label: '', title: '', text: '', timer: false, to: '', done: '', media: 'none', video: '', image: '', ...(await setting('home_card')) };
+  const pick = (v, t) => `<label class="opt"><input type="radio" name="media" value="${v}" ${c.media === v ? 'checked' : ''}> ${t}</label>`;
+  shell('card', `<h2>Home card</h2><p class="hint">The big card on the home page: use it for a countdown, new chicks, or any news. Leave a box empty to hide that line.</p>
+    <form id="f"><div class="card">${toggle('show', c.show !== false, 'Show this card on the home page')}</div>
+    <div class="card"><b>Words</b>
+      <label>Small orange label</label><input name="label" maxlength="60" value="${esc(c.label)}" placeholder="e.g. New chicks coming">
+      <label>Title</label><input name="title" maxlength="120" value="${esc(c.title)}" required>
+      <label>Text</label><textarea name="text" maxlength="600" style="min-height:100px">${esc(c.text)}</textarea><p class="hint" style="margin:6px 0 0">Write {date} and the website puts the countdown date there.</p></div>
+    <div class="card">${toggle('timer', c.timer, 'Show a countdown')}
+      <div id="timerBox"><label>Counts down to (your computer's time)</label><input type="datetime-local" name="to" value="${esc(localTime(c.to))}">
+      <label>Words when it reaches zero</label><input name="done" maxlength="200" value="${esc(c.done)}"></div></div>
+    <div class="card"><b>Picture or live video</b><p>${pick('video', 'Live video')} ${pick('image', 'Picture')} ${pick('none', 'Nothing')}</p>
+      <div id="videoBox"><label>YouTube link (or another https video link)</label><input name="video" value="${esc(c.video)}" placeholder="https://www.youtube.com/live/…" spellcheck="false"></div>
+      <div id="imageBox"><div class="imgs" id="im"></div><button type="button" class="btn sm ghost" id="up">Choose picture</button></div></div>
+    <p><button class="btn">Save card</button> <a class="btn ghost" href="${esc(SITE)}" target="_blank" rel="noopener">See the home page ↗</a></p></form>`);
+  const f = $('#f'), val = () => Object.fromEntries(new FormData(f));
+  const paint = () => {
+    const v = val(); $('#timerBox').hidden = !v.timer; $('#videoBox').hidden = v.media !== 'video'; $('#imageBox').hidden = v.media !== 'image';
+    $('#im').innerHTML = c.image ? `<img class="thumb big" src="${esc(imgSrc(c.image))}" alt="">` : '<i>none yet</i>';
   };
+  paint(); f.onchange = paint;
+  $('#up').onclick = async () => { const [p] = await pickFiles(); if (!p) return; note('Uploading…'); try { c.image = await upload(p); paint(); note('Uploaded. Press Save card to keep it.'); } catch (e) { note(e.message, false); } };
+  f.onsubmit = async e => {
+    e.preventDefault(); const v = val(), stop = m => { note(m, false); scrollTo(0, 0); };
+    const to = v.to ? new Date(v.to) : null, video = v.video.trim();
+    if (v.timer && (!to || isNaN(to))) return stop('Choose the date and time to count down to.');
+    if (v.media === 'video' && !/^https:\/\//.test(video) && !/^[\w-]{11}$/.test(video)) return stop('Paste a full video link that starts with https://');
+    if (v.media === 'image' && !c.image) return stop('Choose a picture first, or pick "Nothing".');
+    try {
+      await saveSetting('home_card', 'Home', { show: !!v.show, label: v.label.trim(), title: v.title.trim(), text: v.text.trim(), timer: !!v.timer, to: to && !isNaN(to) ? to.toISOString() : '', done: v.done.trim(), media: v.media, video, image: c.image });
+      note(v.show ? 'Saved. The home page shows it now.' : 'Saved. The card is hidden now.'); scrollTo(0, 0);
+    } catch (er) { stop(er.message); }
+  };
+};
+ROUTES.countdown = ROUTES.card; // old bookmark
+
+/* ---------- maintenance mode ---------- */
+ROUTES.maintenance = async () => {
+  const m = { on: false, title: '', subtitle: '', image: '', ...(await setting('maintenance')) };
+  shell('maintenance', `<h2>Maintenance</h2><p class="hint">While it is on, every page of the website shows this message instead. The shop and this admin panel stay open.</p>
+    <div class="card" id="sw">${toggle('on', m.on, 'Maintenance mode')}<p class="hint" id="st" style="margin:10px 0 0"></p></div>
+    <form id="f"><div class="card"><label>Title</label><input name="title" maxlength="120" value="${esc(m.title)}" required>
+      <label>Subtitle</label><textarea name="subtitle" maxlength="600" style="min-height:90px">${esc(m.subtitle)}</textarea>
+      <label>Background picture</label><button type="button" class="btn sm ghost" id="up">Choose picture</button> <button type="button" class="btn sm ghost" id="rm">No picture</button></div>
+    <p><button class="btn">Save words and picture</button></p></form>
+    <h3>What visitors see</h3><div class="prev" id="pv"></div>`);
+  const f = $('#f'), box = $('input[name=on]');
+  const now = () => { const v = Object.fromEntries(new FormData(f)); return { ...m, title: v.title.trim(), subtitle: v.subtitle.trim() }; };
+  const paint = () => {
+    const v = now(); $('#st').textContent = m.on ? 'ON: visitors cannot see the website.' : 'Off: the website is open.'; $('#sw').style.borderColor = m.on ? '#c0392b' : ''; box.checked = m.on;
+    $('#pv').innerHTML = `${v.image ? `<img src="${esc(imgSrc(v.image))}" alt=""><i></i>` : ''}<div><b>${esc(v.title)}</b><span>${esc(v.subtitle)}</span></div>`; $('#rm').hidden = !m.image;
+  };
+  paint(); f.oninput = paint;
+  const save = async (v, msg) => { try { await saveSetting('maintenance', 'Every page', v); Object.assign(m, v); note(msg); } catch (e) { note(e.message, false); } paint(); };
+  box.onchange = async () => {
+    const on = box.checked;
+    if (on && !confirm('Close the website for all visitors now? They will see the maintenance message.')) return paint();
+    box.disabled = true; await save({ ...now(), on }, on ? 'Maintenance mode is ON.' : 'The website is open again.'); box.disabled = false;
+  };
+  $('#up').onclick = async () => { const [p] = await pickFiles(); if (!p) return; note('Uploading…'); try { m.image = await upload(p); paint(); note('Uploaded. Press Save to keep it.'); } catch (e) { note(e.message, false); } };
+  $('#rm').onclick = () => { m.image = ''; paint(); };
+  f.onsubmit = e => { e.preventDefault(); save(now(), 'Saved.'); };
 };
 
 /* ---------- messages + newsletter ---------- */
@@ -291,17 +376,22 @@ ROUTES.messages = async () => {
 
 /* ---------- Stripe ---------- */
 ROUTES.settings = async () => {
-  shell('settings', `<h2>Payments (Stripe)</h2><p class="hint">Premium is £5.99 a month, paid by card through Stripe. Press the button once to connect it.</p>
-    <div class="card"><pre id="st" style="white-space:pre-wrap;margin:0 0 16px">Checking…</pre>
-    <button class="btn" id="init">Connect Stripe (create price + webhook)</button> <button class="btn sec" id="sync">Import people already paying on the old site</button> <button class="btn ghost" id="chk">Check again</button></div>
-    <p class="hint">Importing finds every active £5.99 subscription in your Stripe account and gives that person Premium on the new site, matched by email.</p>`);
+  shell('settings', `<h2>Payments (Stripe)</h2><p class="hint">Premium (£5.99 a month) and the shop both pay into your Stripe account.</p>
+    <div class="card"><table id="st"><tr><td>Checking…</td></tr></table>
+    <p style="margin:18px 0 0"><button class="btn" id="test">Test my payments</button> <button class="btn ghost" id="sync">Re-read members from Stripe</button> <button class="btn ghost" id="init">Connect Stripe again</button></p></div>
+    <p class="hint">"Test my payments" opens real payment pages and closes them again. Nobody is charged. If anything is red, send a picture of this page to your developer.</p>`);
   const call = async action => {
-    $('#st').textContent = 'Working…';
-    const { data: { session } } = await sb.auth.getSession();
-    const r = await fetch(`${__SB_URL__}/functions/v1/web-setup`, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: __SB_KEY__, Authorization: 'Bearer ' + session.access_token }, body: JSON.stringify({ action }) });
-    const j = await r.json(); $('#st').textContent = Object.entries(j).map(([k, v]) => `${k}: ${v}`).join('\n');
+    const btns = $$('button'); btns.forEach(b => (b.disabled = true)); $('#st').innerHTML = '<tr><td>Working… this can take half a minute.</td></tr>';
+    try {
+      const { data: { session } } = await sb.auth.getSession();
+      const r = await fetch(`${__SB_URL__}/functions/v1/web-setup`, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: __SB_KEY__, Authorization: 'Bearer ' + session.access_token }, body: JSON.stringify({ action }) });
+      const j = await r.json(); if (!r.ok) throw new Error(j.error || 'That did not work.');
+      const bad = v => /error|failed|missing|not |^no\b|: no\b|test key|switched off/i.test(v);
+      $('#st').innerHTML = Object.entries(j).map(([k, v]) => `<tr><td>${esc(k)}</td><td><span class="pill ${bad(String(v)) ? 'r' : ''}">${esc(v)}</span></td></tr>`).join('');
+    } catch (e) { $('#st').innerHTML = `<tr><td class="msg err">${esc(e.message)}</td></tr>`; }
+    btns.forEach(b => (b.disabled = false));
   };
-  $('#init').onclick = () => call('init'); $('#sync').onclick = () => call('sync'); $('#chk').onclick = () => call('status'); call('status');
+  $('#test').onclick = () => call('test'); $('#sync').onclick = () => call('sync'); $('#init').onclick = () => call('init'); call('status');
 };
 
 /* ---------- start ---------- */

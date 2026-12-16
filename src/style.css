@@ -54,3 +54,18 @@ details>summary{cursor:pointer;padding:16px 20px;font-weight:700;font-size:18px;
 .switch{display:flex;margin:0 0 18px;padding:4px;border-radius:999px;background:#f3ead9;border:1px solid #e6d8bf}
 .switch>*{flex:1;text-align:center;padding:7px 10px;border-radius:999px;font-weight:700;font-size:14px;text-decoration:none;color:#3d3a33}
 .switch [aria-current]{background:#0f3b13;color:#fff}.switch a:hover{color:#fb5b12}
+.pill.r{background:#fde6e6;color:#9b1c1c}
+[hidden]{display:none!important}
+.wide{overflow-x:auto;margin-bottom:22px}.wide td{white-space:nowrap}.wide td:last-child{white-space:normal}
+.tog{display:flex;align-items:center;gap:14px;margin:0;font-size:19px;cursor:pointer}
+.tog input{position:absolute;opacity:0;width:1px;height:1px}
+.tog .kn{flex:none;width:58px;height:32px;border-radius:99px;background:#c9c1b2;position:relative;transition:background .15s}
+.tog .kn::after{content:"";position:absolute;left:4px;top:4px;width:24px;height:24px;border-radius:50%;background:#fff;transition:transform .15s}
+.tog input:checked+.kn{background:#2a7a35}.tog input:checked+.kn::after{transform:translateX(26px)}
+.tog input:focus-visible+.kn{outline:3px solid rgba(251,91,18,.6);outline-offset:2px}
+#timerBox{margin-top:10px}.opt{display:inline-flex;align-items:center;margin:6px 22px 0 0}.opt input{width:auto;transform:scale(1.3);margin-right:9px}
+.prev{position:relative;min-height:300px;border-radius:16px;overflow:hidden;background:#0f3b13;color:#fff;display:grid;place-items:center;text-align:center;padding:24px}
+.prev img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.prev i{position:absolute;inset:0;background:rgba(10,30,12,.58)}
+.prev div{position:relative}.prev b{display:block;font:600 34px/1.15 Georgia,serif;margin-bottom:10px;overflow-wrap:anywhere}.prev span{white-space:pre-line;overflow-wrap:anywhere}
+.btn{font-size:16px;font-weight:700}.btn.sm{font-size:14px}
+.side .switch a{color:#3d3a33;margin:0;padding:7px 10px;border-radius:999px}.side .switch a:hover{background:none;color:var(--orange)}
