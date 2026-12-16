@@ -71,16 +71,15 @@ function shell(active, html) {
   $('#logout').onclick = async e => { e.preventDefault(); await sb.auth.signOut(); location.reload(); };
 }
 const ROUTES = {};
-/** One page is drawn at a time: if the address changes while a slow page loads, the new page is drawn after it and wins. */
-let drawing = null, again = false;
-function render() {
-  again = true;
-  return (drawing ||= (async () => { while (again) { again = false; await drawPage(); } })().finally(() => (drawing = null)));
-}
-async function drawPage() {
+/** A slow page may finish loading after a newer one was opened: each page gets its own `shell`, which stops it once it is out of date. */
+let turn = 0;
+const OLD = Symbol('a newer page was opened');
+async function render() {
+  const mine = ++turn;
+  const draw = (...a) => { if (mine !== turn) throw OLD; shell(...a); };
   const [, name = 'home', arg] = location.hash.split('/');
   const fn = ROUTES[name] || ROUTES.home;
-  try { await fn(arg && decodeURIComponent(arg)); } catch (e) { shell(name, `<div class="msg err">${esc(e.message)}</div>`); }
+  try { await fn(arg && decodeURIComponent(arg), draw); } catch (e) { if (e !== OLD && mine === turn) shell(name, `<div class="msg err">${esc(e.message)}</div>`); }
 }
 
 /* ---------- login ---------- */
@@ -99,7 +98,7 @@ function loginScreen(err = '') {
 }
 
 /* ---------- home ---------- */
-ROUTES.home = async () => {
+ROUTES.home = async (_, shell) => {
   const count = async (t, q) => { let r = sb.from(t).select('*', { count: 'exact', head: true }); if (q) r = q(r); const { count: n, error } = await r; return error ? '–' : n ?? 0; }; // not loaded is not the same as none
   const [hens, stories, cams, prem, free, msgs, subs] = await Promise.all([
     count('web_hens'), count('web_stories'), count('web_cams'), count('web_memberships', r => r.eq('tier', 'premium').or(`status.in.(active,trialing),and(status.eq.canceled,current_period_end.gt.${new Date().toISOString()})`)),
@@ -113,14 +112,14 @@ ROUTES.home = async () => {
 
 /* ---------- hens ---------- */
 const KIND = { hen: { table: 'web_hens', list: 'hens', one: 'hen', Title: 'Hens', tag: 'Healthy Happy Hen♡' }, chick: { table: 'web_chicks', list: 'chicks', one: 'chick', Title: 'Chicks', tag: 'Little chick♡' } };
-const listRoute = k => async () => {
+const listRoute = k => async (_, shell) => {
   const K = KIND[k];
   const rows = await must(sb.from(K.table).select('*').order('sort'));
   shell(K.list, `<h2>${K.Title}</h2><p class="hint">${k === 'hen' ? 'Each hen has its own page and appears on the home slider and Our Hens.' : 'Each chick gets its own card and page. The menu count updates by itself.'}</p><p><a class="btn" href="#/${k}/new">+ Add a ${k}</a></p>
     <table><tr><th></th><th>Name</th><th>Title</th><th>Order</th><th>Shown</th><th></th></tr>${rows.map(h => `<tr><td><img class="thumb" src="${esc(imgSrc(h.image_url))}" alt=""></td><td><b>${esc(h.name)}</b></td><td>${esc(h.title)}</td><td>${h.sort}</td><td>${h.published ? '<span class="pill">Yes</span>' : '<span class="pill g">Hidden</span>'}</td><td><a class="btn sm" href="#/${k}/${h.id}">Edit</a></td></tr>`).join('') || `<tr><td colspan=6>No ${K.list} yet.</td></tr>`}</table>`);
 };
 ROUTES.hens = listRoute('hen'); ROUTES.chicks = listRoute('chick');
-const editRoute = k => async id => {
+const editRoute = k => async (id, shell) => {
   const K = KIND[k];
   const isNew = id === 'new';
   const h = isNew ? { name: '', title: '', tagline: K.tag, image_url: '', hero_url: '', body_html: '', gallery: [], sort: 1000, published: true } : (await must(sb.from(K.table).select('*').eq('id', id).single()));
@@ -156,12 +155,12 @@ const editRoute = k => async id => {
 ROUTES.hen = editRoute('hen'); ROUTES.chick = editRoute('chick');
 
 /* ---------- notice board posts ---------- */
-ROUTES.stories = async () => {
+ROUTES.stories = async (_, shell) => {
   const rows = await must(sb.from('web_stories').select('*').order('story_date', { ascending: false }));
   shell('stories', `<h2>Notice board</h2><p class="hint">The three newest posts show on the home page.</p><p><a class="btn" href="#/story/new">+ New post</a></p>
     <table><tr><th></th><th>Title</th><th>Date</th><th>Shown</th><th></th></tr>${rows.map(s => `<tr><td><img class="thumb" src="${esc(imgSrc(s.image_url))}" alt=""></td><td><b>${esc(s.title)}</b></td><td>${esc(s.story_date)}</td><td>${s.published ? '<span class="pill">Yes</span>' : '<span class="pill g">Hidden</span>'}</td><td><a class="btn sm" href="#/story/${s.id}">Edit</a></td></tr>`).join('')}</table>`);
 };
-ROUTES.story = async id => {
+ROUTES.story = async (id, shell) => {
   const isNew = id === 'new';
   const s = isNew ? { title: '', text: '', image_url: '', story_date: new Date().toISOString().slice(0, 10), published: true } : await must(sb.from('web_stories').select('*').eq('id', id).single());
   shell('stories', `<h2>${isNew ? 'New post' : 'Edit post'}</h2><p class="hint"><a href="#/stories">← all posts</a></p><div class="card"><form id="f">
@@ -180,7 +179,7 @@ ROUTES.story = async id => {
 };
 
 /* ---------- kids corner gallery (chick pictures shown on the Kids corner page) ---------- */
-ROUTES.gallery = async () => {
+ROUTES.gallery = async (_, shell) => {
   const rows = await must(sb.from('web_gallery').select('*').order('sort').order('created_at'));
   shell('gallery', `<h2>Kids corner gallery</h2><p class="hint">Chick pictures for the Kids corner page. Add as many as you like; visitors tap a picture to see it big. Changes save by themselves.</p>
     <p><button class="btn" id="add">+ Add pictures</button></p>
@@ -198,7 +197,7 @@ ROUTES.gallery = async () => {
 };
 
 /* ---------- cameras ---------- */
-ROUTES.cams = async () => {
+ROUTES.cams = async (_, shell) => {
   const rows = await must(sb.from('web_cams').select('*').order('sort'));
   const tier = t => `<select data-f="tier">${[['public', 'Everyone (no sign-up)'], ['premium', 'Premium only']].map(([v, l]) => `<option value="${v}" ${(t === 'free' ? 'public' : t) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
   shell('cams', `<h2>Cameras</h2><p class="hint">Paste a YouTube link (or its 11-letter id), or paste the embed code from another camera service. Who can watch is enforced by the database: the link is only sent to people allowed to see it.</p>
@@ -216,7 +215,7 @@ ROUTES.cams = async () => {
 /* ---------- pages & links (every link / picture / text / YouTube id on the website) ---------- */
 let contentTab = 'link', contentQ = '';
 const IN_CARD = new Set(['home.video.81448ad2', 'home.text.d819faa9', 'home.text.741d8529']); // edited under "Home card" now
-ROUTES.content = async () => {
+ROUTES.content = async (_, shell) => {
   let rows = await must(sb.from('web_content').select('*').order('sort').limit(2000));
   if (!rows.length) { await syncContent(); rows = await must(sb.from('web_content').select('*').order('sort').limit(2000)); }
   const KINDS = [['link', 'Links'], ['image', 'Pictures'], ['video', 'YouTube videos'], ['text', 'Words']];
@@ -258,7 +257,7 @@ async function syncContent() {
 }
 
 /* ---------- members ---------- */
-ROUTES.members = async () => {
+ROUTES.members = async (_, shell) => {
   const ms = await must(sb.from('web_memberships').select('*').eq('tier', 'premium').order('updated_at', { ascending: false }).limit(500));
   const ids = ms.map(m => m.user_id);
   const profs = ids.length ? await must(sb.from('profiles').select('id,email,full_name').in('id', ids)) : [];
@@ -314,14 +313,14 @@ ROUTES.members = async () => {
         else await must(sb.from('web_pending_members').upsert({ email, status: row.status, current_period_end: end, cancel_at_period_end: !!end, source: 'admin' }, { onConflict: 'email' }));
         said = p ? 'Done. They have Premium now.' : 'Saved. They get Premium when they first log in with this email.';
       }
-      await render(); note(said, true, stay); scrollTo(0, 0);
+      note(said, true, stay); await render(); note(said, true, stay); scrollTo(0, 0); // said at once, and again on the fresh page
     } catch (er) { note(er.message, false); }
   };
 };
 
 /* ---------- the card on the home page ---------- */
 const localTime = iso => { const d = new Date(iso); if (!iso || isNaN(d)) return ''; d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
-ROUTES.card = async () => {
+ROUTES.card = async (_, shell) => {
   const c = { show: true, label: '', title: '', text: '', timer: false, to: '', done: '', media: 'none', video: '', image: '', ...(await setting('home_card')) };
   const pick = (v, t) => `<label class="opt"><input type="radio" name="media" value="${v}" ${c.media === v ? 'checked' : ''}> ${t}</label>`;
   shell('card', `<h2>Home card</h2><p class="hint">The big card on the home page: use it for a countdown, new chicks, or any news. Leave a box empty to hide that line.</p>
@@ -359,7 +358,7 @@ ROUTES.card = async () => {
 ROUTES.countdown = ROUTES.card; // old bookmark
 
 /* ---------- maintenance mode ---------- */
-ROUTES.maintenance = async () => {
+ROUTES.maintenance = async (_, shell) => {
   const m = { on: false, title: '', subtitle: '', image: '', ...(await setting('maintenance')) };
   shell('maintenance', `<h2>Maintenance</h2><p class="hint">While it is on, every page of the website shows this message instead. The shop and this admin panel stay open.</p>
     <div class="card" id="sw">${toggle('on', m.on, 'Maintenance mode')}<p class="hint" id="st" style="margin:10px 0 0"></p></div>
@@ -387,7 +386,7 @@ ROUTES.maintenance = async () => {
 };
 
 /* ---------- messages + newsletter ---------- */
-ROUTES.messages = async () => {
+ROUTES.messages = async (_, shell) => {
   const [msgs, subs] = await Promise.all([must(sb.from('contact_messages').select('*').order('created_at', { ascending: false }).limit(200)), sb.from('newsletter_subscribers').select('*').order('created_at', { ascending: false }).limit(500)]);
   shell('messages', `<h2>Messages</h2><p class="hint">From the Contact Us form on the website and the shop.</p>
     ${msgs.map(m => `<div class="card" style="${m.is_read ? 'opacity:.7' : 'border-color:#fb5b12'}"><b>${esc(m.name)}</b> &lt;${esc(m.email)}&gt; <small>${new Date(m.created_at).toLocaleString('en-GB')}</small><p style="white-space:pre-wrap">${esc(m.message)}</p>
@@ -398,7 +397,7 @@ ROUTES.messages = async () => {
 };
 
 /* ---------- Stripe ---------- */
-ROUTES.settings = async () => {
+ROUTES.settings = async (_, shell) => {
   shell('settings', `<h2>Payments (Stripe)</h2><p class="hint">Premium (£5.99 a month) and the shop both pay into your Stripe account.</p>
     <div class="card"><table id="st"><tr><td>Checking…</td></tr></table>
     <p style="margin:18px 0 0"><button class="btn" id="test">Test my payments</button> <button class="btn ghost" id="sync">Re-read members from Stripe</button> <button class="btn ghost" id="init">Connect Stripe again</button></p></div>
