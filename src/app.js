@@ -15,8 +15,21 @@ const slugify = s => s.toLowerCase().normalize('NFKD').replace(/[^\w\s-]/g, '').
 const ytId = v => (String(v).match(/(?:v=|youtu\.be\/|embed\/|live\/)([\w-]{11})/) || String(v).match(/^([\w-]{11})$/) || [])[1] || String(v).trim();
 const imgSrc = u => (!u ? '' : /^(https?:)?\/\//.test(u) ? u : SITE + u.replace(/^\//, ''));
 
-function note(text, ok = true, where = $('#note')) { if (!where) return; where.className = 'msg ' + (ok ? 'ok' : 'err'); where.textContent = text; where.hidden = false; if (ok) setTimeout(() => (where.hidden = true), 3500); }
-async function must(promise) { const r = await promise; if (r.error) throw new Error(r.error.message); return r.data; }
+let noteTimer;
+/** Good news goes away by itself; errors, and good news with `stay`, remain until the next message. */
+function note(text, ok = true, stay = false) {
+  const where = $('#note'); if (!where) return;
+  clearTimeout(noteTimer); where.className = 'msg ' + (ok ? 'ok' : 'err'); where.textContent = text; where.hidden = false;
+  if (ok && !stay) noteTimer = setTimeout(() => (where.hidden = true), 3500);
+}
+addEventListener('unhandledrejection', e => { if (e.reason?.fromDb) note(e.reason.message, false); }); // a delete or "add" that failed must not fail silently
+async function must(promise) { const r = await promise; if (r.error) throw Object.assign(new Error(r.error.message), { fromDb: true }); return r.data; }
+/** Saves for one row go one after another, so quick changes can not arrive in the wrong order. */
+const lines = {};
+const inTurn = (key, job) => (lines[key] = (lines[key] || Promise.resolve()).then(job, job));
+/** Ties each label to the box right after it, so screen readers can name the box. */
+let boxId = 0;
+const nameBoxes = () => $$('label').forEach(l => { const b = l.nextElementSibling; if (!l.control && b?.matches('input,select,textarea')) { b.id ||= 'box' + ++boxId; l.htmlFor = b.id; } });
 
 /* ---------- pictures: shrink in the browser, upload to the public bucket ---------- */
 async function shrink(file, max = 1600) {
@@ -54,10 +67,17 @@ function shell(active, html) {
     ${NAV.map(([k, t]) => `<a href="#/${k}" class="${active === k ? 'on' : ''}">${t}</a>`).join('')}
     <a class="out" href="${esc(SITE)}" target="_blank" rel="noopener">View website ↗</a><a class="out" href="#" id="logout">Log out</a></nav>
     <main class="main"><div id="note" class="msg" hidden></div>${html}</main></div>`;
+  nameBoxes();
   $('#logout').onclick = async e => { e.preventDefault(); await sb.auth.signOut(); location.reload(); };
 }
 const ROUTES = {};
-async function render() {
+/** One page is drawn at a time: if the address changes while a slow page loads, the new page is drawn after it and wins. */
+let drawing = null, again = false;
+function render() {
+  again = true;
+  return (drawing ||= (async () => { while (again) { again = false; await drawPage(); } })().finally(() => (drawing = null)));
+}
+async function drawPage() {
   const [, name = 'home', arg] = location.hash.split('/');
   const fn = ROUTES[name] || ROUTES.home;
   try { await fn(arg && decodeURIComponent(arg)); } catch (e) { shell(name, `<div class="msg err">${esc(e.message)}</div>`); }
@@ -69,6 +89,7 @@ function loginScreen(err = '') {
     <label>Email</label><input name="email" type="email" autocomplete="email" required>
     <label>Password</label><input name="password" type="password" autocomplete="current-password" required>
     <p><button class="btn" style="width:100%">Log in</button></p><p><button type="button" class="btn ghost" id="g" style="width:100%">Continue with Google</button></p><div class="msg err" ${err ? '' : 'hidden'}>${esc(err)}</div></form>`;
+  nameBoxes();
   $('#g').onclick = () => sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname } });
   $('form').onsubmit = async e => {
     e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
@@ -79,9 +100,9 @@ function loginScreen(err = '') {
 
 /* ---------- home ---------- */
 ROUTES.home = async () => {
-  const count = async (t, q) => { let r = sb.from(t).select('*', { count: 'exact', head: true }); if (q) r = q(r); return (await r).count ?? 0; };
+  const count = async (t, q) => { let r = sb.from(t).select('*', { count: 'exact', head: true }); if (q) r = q(r); const { count: n, error } = await r; return error ? '–' : n ?? 0; }; // not loaded is not the same as none
   const [hens, stories, cams, prem, free, msgs, subs] = await Promise.all([
-    count('web_hens'), count('web_stories'), count('web_cams'), count('web_memberships', r => r.eq('tier', 'premium').in('status', ['active', 'trialing'])),
+    count('web_hens'), count('web_stories'), count('web_cams'), count('web_memberships', r => r.eq('tier', 'premium').or(`status.in.(active,trialing),and(status.eq.canceled,current_period_end.gt.${new Date().toISOString()})`)),
     count('profiles'), count('contact_messages', r => r.eq('is_read', false)), count('newsletter_subscribers')]);
   const maint = await setting('maintenance').catch(() => ({}));
   shell('home', `<h2>Welcome back</h2><p class="hint">Everything for littlechicknest.com in one place.</p>
@@ -167,11 +188,11 @@ ROUTES.gallery = async () => {
   $('#add').onclick = async () => {
     const files = await pickFiles(true); if (!files.length) return;
     let sort = (rows.at(-1)?.sort || 0);
-    try { for (const [i, f] of files.entries()) { note(`Uploading ${i + 1} of ${files.length}…`); await must(sb.from('web_gallery').insert({ image_url: await upload(f), sort: (sort += 10) })); } note('Added.'); render(); } catch (e) { note(e.message, false); }
+    try { for (const [i, f] of files.entries()) { note(`Uploading ${i + 1} of ${files.length}…`); await must(sb.from('web_gallery').insert({ image_url: await upload(f), sort: (sort += 10) })); } await render(); note('Added.'); } catch (e) { note(e.message, false); }
   };
   $$('tr[data-id]').forEach(tr => {
     const g = f => $(`[data-f=${f}]`, tr);
-    $$('input', tr).forEach(i => (i.onchange = async () => { try { await must(sb.from('web_gallery').update({ caption: g('caption').value.trim(), sort: +g('sort').value || 0, published: g('published').checked }).eq('id', tr.dataset.id)); note('Saved'); } catch (e) { note(e.message, false); } }));
+    $$('input', tr).forEach(i => (i.onchange = () => inTurn(tr.dataset.id, async () => { try { await must(sb.from('web_gallery').update({ caption: g('caption').value.trim(), sort: +g('sort').value || 0, published: g('published').checked }).eq('id', tr.dataset.id)); note('Saved'); } catch (e) { note(e.message, false); } })));
     $('[data-del]', tr).onclick = async () => { if (confirm('Delete this picture?')) { try { await must(sb.from('web_gallery').delete().eq('id', tr.dataset.id)); render(); } catch (e) { note(e.message, false); } } };
   });
 };
@@ -188,7 +209,7 @@ ROUTES.cams = async () => {
     g('youtube_id').value = row.youtube_id;
     try { await must(sb.from('web_cams').update(row).eq('id', tr.dataset.id)); note('Saved'); } catch (e) { note(e.message, false); }
   };
-  $$('tr[data-id]').forEach(tr => { $$('input,select', tr).forEach(i => (i.onchange = () => save(tr))); $('[data-del]', tr).onclick = async () => { if (confirm('Delete this camera?')) { await must(sb.from('web_cams').delete().eq('id', tr.dataset.id)); render(); } }; });
+  $$('tr[data-id]').forEach(tr => { $$('input,select', tr).forEach(i => (i.onchange = () => inTurn(tr.dataset.id, () => save(tr)))); $('[data-del]', tr).onclick = async () => { if (confirm('Delete this camera?')) { await must(sb.from('web_cams').delete().eq('id', tr.dataset.id)); render(); } }; });
   $('#add').onclick = async () => { await must(sb.from('web_cams').insert({ slug: 'cam-' + Date.now().toString(36), title: 'New camera', youtube_id: '', tier: 'premium', sort: (rows.at(-1)?.sort || 0) + 10 })); render(); };
 };
 
@@ -208,10 +229,10 @@ ROUTES.content = async () => {
       <div>${r.kind === 'image' ? '<button class="btn sm ghost" data-up>Upload</button> ' : ''}<button class="btn sm ghost" data-reset title="Back to the original">↺</button> <span class="ok"></span></div></div>`).join('')}</details>`).join('') || '<p class="hint">Nothing found.</p>';
     $$('.item').forEach(div => {
       const r = rows.find(x => x.key === div.dataset.key), inp = $('input', div), ok = $('.ok', div);
-      const put = async v => {
+      const put = v => inTurn(r.key, async () => {
         v = r.kind === 'video' ? ytId(v) : v.trim(); const val = v === r.default_value ? '' : v;
-        try { await must(sb.from('web_content').update({ value: val, updated_at: new Date().toISOString() }).eq('key', r.key)); r.value = val; inp.value = v; ok.textContent = 'Saved ✓'; setTimeout(() => (ok.textContent = ''), 2000); localStorage.removeItem('x'); } catch (e) { ok.textContent = ''; note(e.message, false); }
-      };
+        try { await must(sb.from('web_content').update({ value: val, updated_at: new Date().toISOString() }).eq('key', r.key)); r.value = val; inp.value = v; ok.textContent = 'Saved ✓'; setTimeout(() => (ok.textContent = ''), 2000); } catch (e) { ok.textContent = ''; note(e.message, false); }
+      });
       inp.onchange = () => put(inp.value);
       $('[data-reset]', div).onclick = () => put(r.default_value);
       $('[data-up]', div)?.addEventListener('click', async () => { const [f] = await pickFiles(); if (f) { try { await put(await upload(f)); draw(); } catch (e) { note(e.message, false); } } });
@@ -223,15 +244,15 @@ ROUTES.content = async () => {
     <p><button class="btn ghost sm" id="sync">Refresh the list from the website</button></p>`);
   $$('.tabs button').forEach(b => (b.onclick = () => { contentTab = b.dataset.k; $$('.tabs button').forEach(x => x.classList.toggle('on', x === b)); draw(); }));
   $('#q').oninput = e => { contentQ = e.target.value; draw(); };
-  $('#sync').onclick = async () => { try { const n = await syncContent(); note(`${n} items checked.`); render(); } catch (e) { note(e.message, false); } };
+  $('#sync').onclick = async () => { try { const n = await syncContent(); await render(); note(`${n} items checked.`); } catch (e) { note(e.message, false); } };
   draw();
 };
 async function syncContent() {
   const res = await fetch(SITE + 'content-manifest.json', { cache: 'no-store' });
   if (!res.ok) throw new Error('Could not read the website list. Is the website published?');
   const items = await res.json();
-  const keep = new Map((await must(sb.from('web_content').select('key,value').limit(5000))).map(r => [r.key, r.value]));
-  const rows = items.map(r => ({ key: r.key, page: r.page, kind: r.kind, label: r.label, default_value: r.value.replace('%BASE%', '/'), sort: r.sort, value: keep.get(r.key) || '' }));
+  // "value" (what was typed here) is left out on purpose: the database keeps it, even if somebody is editing right now
+  const rows = items.map(r => ({ key: r.key, page: r.page, kind: r.kind, label: r.label, default_value: r.value.replace('%BASE%', '/'), sort: r.sort }));
   for (let i = 0; i < rows.length; i += 200) await must(sb.from('web_content').upsert(rows.slice(i, i + 200), { onConflict: 'key' }));
   return rows.length;
 }
@@ -280,18 +301,20 @@ ROUTES.members = async () => {
     e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); const email = f.email.trim().toLowerCase();
     try {
       const end = f.what === 'forever' || f.what === 'none' ? null : new Date(now + +f.what * 864e5).toISOString();
-      const p = (await must(sb.from('profiles').select('id').ilike('email', email).limit(1)))[0];
+      // _ and % are wildcards in a database search, so they are escaped and the answer is checked: this must never hit another person
+      const p = (await must(sb.from('profiles').select('id,email').ilike('email', email.replace(/[\\%_]/g, '\\$&')).limit(20))).find(x => x.email?.toLowerCase() === email);
+      let said, stay = false;
       if (f.what === 'none') {
         if (p) await must(sb.from('web_memberships').upsert({ user_id: p.id, tier: 'free', status: 'inactive', current_period_end: null, cancel_at_period_end: false, source: 'admin', updated_at: new Date().toISOString() }, { onConflict: 'user_id' }));
         await must(sb.from('web_pending_members').delete().eq('email', email));
-        note(p ? 'Premium removed. If they pay by card, cancel the subscription in Stripe too.' : 'Removed.');
+        said = p ? 'Premium removed. If they pay by card, cancel the subscription in Stripe too, or they will still be charged.' : 'Removed.'; stay = !!p;
       } else {
         const row = { tier: 'premium', status: end ? 'canceled' : 'active', current_period_end: end, cancel_at_period_end: !!end, source: 'admin' };
         if (p) await must(sb.from('web_memberships').upsert({ user_id: p.id, ...row, updated_at: new Date().toISOString() }, { onConflict: 'user_id' }));
         else await must(sb.from('web_pending_members').upsert({ email, status: row.status, current_period_end: end, cancel_at_period_end: !!end, source: 'admin' }, { onConflict: 'email' }));
-        note(p ? 'Done. They have Premium now.' : 'Saved. They get Premium when they first log in with this email.');
+        said = p ? 'Done. They have Premium now.' : 'Saved. They get Premium when they first log in with this email.';
       }
-      render();
+      await render(); note(said, true, stay); scrollTo(0, 0);
     } catch (er) { note(er.message, false); }
   };
 };
@@ -369,7 +392,7 @@ ROUTES.messages = async () => {
   shell('messages', `<h2>Messages</h2><p class="hint">From the Contact Us form on the website and the shop.</p>
     ${msgs.map(m => `<div class="card" style="${m.is_read ? 'opacity:.7' : 'border-color:#fb5b12'}"><b>${esc(m.name)}</b> &lt;${esc(m.email)}&gt; <small>${new Date(m.created_at).toLocaleString('en-GB')}</small><p style="white-space:pre-wrap">${esc(m.message)}</p>
     <a class="btn sm" href="mailto:${esc(m.email)}">Reply</a> <button class="btn sm ghost" data-read="${m.id}">${m.is_read ? 'Mark unread' : 'Mark read'}</button> <button class="btn sm red" data-del="${m.id}">Delete</button></div>`).join('') || '<p>No messages yet.</p>'}
-    <h3>Newsletter sign-ups (${subs.data?.length || 0})</h3><div class="card">${(subs.data || []).map(s => esc(s.email)).join('<br>') || 'None yet.'}</div>`);
+    <h3>Newsletter sign-ups (${subs.data?.length ?? '–'})</h3><div class="card">${subs.error ? 'Could not load the list. Please refresh the page.' : subs.data.map(s => esc(s.email)).join('<br>') || 'None yet.'}</div>`);
   $$('[data-read]').forEach(b => (b.onclick = async () => { const m = msgs.find(x => x.id === b.dataset.read); await must(sb.from('contact_messages').update({ is_read: !m.is_read }).eq('id', m.id)); render(); }));
   $$('[data-del]').forEach(b => (b.onclick = async () => { if (confirm('Delete this message?')) { await must(sb.from('contact_messages').delete().eq('id', b.dataset.del)); render(); } }));
 };
@@ -398,7 +421,11 @@ ROUTES.settings = async () => {
 async function start() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) return loginScreen();
-  const { data: p } = await sb.from('profiles').select('role').eq('id', session.user.id).maybeSingle();
+  const { data: p, error } = await sb.from('profiles').select('role').eq('id', session.user.id).maybeSingle();
+  if (error) { // no answer is not a "no": stay signed in and let them try again
+    app.innerHTML = '<div class="login"><h1>Website admin</h1><p>Could not check your account just now. Please check your internet.</p><p><button class="btn" id="retry">Try again</button></p></div>';
+    $('#retry').onclick = start; return;
+  }
   if (p?.role !== 'admin') { await sb.auth.signOut(); return loginScreen('This account is not an admin.'); }
   addEventListener('hashchange', render); render();
 }
