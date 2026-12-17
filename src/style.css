@@ -40,7 +40,7 @@ td input,td select{padding:8px 10px}
 .thumb{width:84px;height:62px;object-fit:cover;border-radius:8px;background:#eee;vertical-align:middle}
 .thumb.big{width:160px;height:120px}
 .imgs{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0}
-.imgs .im{position:relative}.imgs .im button{position:absolute;top:2px;right:2px;border:0;background:#c0392b;color:#fff;border-radius:50%;width:24px;height:24px;cursor:pointer}
+.imgs .im{position:relative}.imgs .im>button{position:absolute;top:2px;right:2px;border:0;background:#c0392b;color:#fff;border-radius:50%;width:24px;height:24px;cursor:pointer}
 .login{max-width:420px;margin:12vh auto;background:#fff;border-radius:18px;padding:34px;border:1px solid var(--line)}
 .login h1{margin:0 0 4px;color:var(--green)}
 details{background:#fff;border:1px solid var(--line);border-radius:14px;margin-bottom:12px}
@@ -71,3 +71,4 @@ details>summary{cursor:pointer;padding:16px 20px;font-weight:700;font-size:18px;
 .side .switch a{color:#3d3a33;margin:0;padding:7px 10px;border-radius:999px}.side .switch a:hover{background:none;color:var(--orange)}
 .side .num{display:inline-block;min-width:22px;padding:1px 7px;border-radius:99px;background:#fff;color:#b83e05;font-size:13px;text-align:center}
 a.pill{text-decoration:none;margin-top:5px}a.pill:hover{text-decoration:underline}
+.imgs .im .mv{display:flex;gap:6px;justify-content:center;margin-top:4px}

@@ -114,8 +114,7 @@ ROUTES.home = async () => {
   const maint = await setting('maintenance').catch(() => ({}));
   shell('home', `<h2>Welcome back</h2><p class="hint">Everything for littlechicknest.com in one place.</p>
     ${maint.on ? '<div class="msg err">Maintenance mode is ON: visitors cannot see the website. <a href="#/maintenance">Switch it off</a></div>' : ''}
-    <div class="grid">${[['Hens', hens, 'hens'], ['Notice board posts', stories, 'stories'], ['Cameras', cams, 'cams'], ['Premium members', prem, 'members'], ['Accounts (free + premium)', free, 'members'], ['Unread messages', msgs, 'messages'], ['Newsletter sign-ups', subs, 'messages']].map(([t, n, l]) => `<a class="stat" style="text-decoration:none;color:inherit" href="#/${l}"><b>${n}</b>${t}</a>`).join('')}</div>
-    <div class="card"><b>Quick jobs</b><p><a class="btn" href="#/hen/new">Add a hen</a> <a class="btn" href="#/chick/new">Add a chick</a> <a class="btn sec" href="#/gallery">Add chick pictures to Kids corner</a> <a class="btn sec" href="#/card">Change the home card</a> <a class="btn sec" href="#/story/new">Write a notice-board post</a> <a class="btn ghost" href="#/content">Change a link or picture</a> <a class="btn ghost" href="#/cams">Change a camera</a></p></div>`);
+    <div class="grid">${[['Hens', hens, 'hens'], ['Notice board posts', stories, 'stories'], ['Cameras', cams, 'cams'], ['Premium members', prem, 'members'], ['Accounts (free + premium)', free, 'members'], ['Unread messages', msgs, 'messages'], ['Newsletter sign-ups', subs, 'messages']].map(([t, n, l]) => `<a class="stat" style="text-decoration:none;color:inherit" href="#/${l}"><b>${n}</b>${t}</a>`).join('')}</div>`);
 };
 
 /* ---------- hens ---------- */
@@ -332,46 +331,78 @@ ROUTES.members = async () => {
 
 /* ---------- affiliates ---------- */
 let affShow = 'all';
+const gbp = n => new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' }).format(Number(n) || 0);
+const day = d => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+const when = d => (d ? new Date(d).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+const via = m => (m === 'paypal' ? 'PayPal' : 'Stripe');
+/** One cell of a CSV file. Text that starts like a formula is kept as text, so Excel never runs it. */
+const cell = v => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+function download(name, rows) {
+  const blob = new Blob(['﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+const ipList = ips => (ips || []).map(x => `${x.ip} (${x.times}x, last ${day(x.last)})`).join(' | ');
+const REWARD = x => (!x.id ? (x.confirmed === false ? 'Email not confirmed' : 'Not paid yet') : x.status === 'clawed_back' ? 'Taken back' : x.status === 'review' ? 'Please check' : '£1.00 earned');
+
 ROUTES.affiliates = async open => {
   const list = await must(sb.rpc('web_admin_affiliates'));
-  const gbp = n => new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' }).format(Number(n) || 0);
-  const day = d => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
-  const via = m => (m === 'paypal' ? 'PayPal' : 'Stripe');
   const one = open && list.find(a => a.user_id === open);
   if (one) return drawer(one);
   const queue = await must(sb.from('web_affiliate_payouts').select('*').eq('status', 'pending').order('created_at'));
-  const SHOW = { all: ['All', () => true], pending: ['Pending payouts', a => Number(a.requested) > 0], top: ['Top referrers', a => a.converted > 0], flagged: ['Flagged', a => a.review > 0 || a.blocked || Number(a.available) < 0] };
+  const SHOW = { all: ['All', () => true], pending: ['Want their money', a => Number(a.requested) > 0], top: ['Top referrers', a => a.converted > 0], flagged: ['Please check', a => a.review > 0 || a.same_ip > 0 || a.blocked || Number(a.available) < 0] };
   const rows = () => { const r = list.filter(SHOW[affShow][1]); return affShow === 'top' ? r.sort((x, y) => y.converted - x.converted) : r; };
   const status = a => (a.blocked ? ['Paused', 'r'] : Number(a.requested) > 0 ? ['Wants payout', 'o'] : a.review > 0 ? [`${a.review} to check`, 'o'] : ['Active', '']);
-  shell('affiliates', `<h2>Affiliates</h2><p class="hint">People earn £1.00 when someone they invited pays for Premium. Each £1.00 is held for 14 days. You send payouts by hand, then mark them as paid here.</p>
-    ${queue.map(p => `<div class="card" style="border-color:#fb5b12"><b>${esc(p.email)} requested ${gbp(p.amount_gbp)} via ${via(p.method)}</b><p class="hint" style="margin:4px 0 12px">Asked on ${day(p.created_at)}. Send it to <b>${esc(p.destination)}</b></p>${p.affiliate_id ? `<a class="btn sm" href="#/affiliates/${p.affiliate_id}">Check and pay</a>` : `<button class="btn sm" data-pay="${p.id}">Mark as paid</button> <button class="btn sm ghost" data-no="${p.id}">Refuse</button> Their account was deleted.`}</div>`).join('')}
+  shell('affiliates', `<h2>Affiliates</h2><p class="hint">People earn £1.00 when someone they invited pays for Premium. They can ask for any amount from £5.00. You get an email for each request: open the person, check their invites, send the money by hand, then press "Mark as paid" (they get an email too).</p>
+    ${queue.map(p => `<div class="card" style="border-color:#fb5b12"><b>${esc(p.email)} asked for ${gbp(p.amount_gbp)} by ${via(p.method)}</b><p class="hint" style="margin:4px 0 12px">On ${when(p.created_at)}. Send it to <b>${esc(p.destination)}</b></p>${p.affiliate_id ? `<a class="btn sm" href="#/affiliates/${p.affiliate_id}">Check and pay</a>` : `<button class="btn sm" data-pay="${p.id}">Mark as paid</button> <button class="btn sm ghost" data-no="${p.id}">Refuse</button> Their account was deleted.`}</div>`).join('')}
     <div class="tabs">${Object.entries(SHOW).map(([k, [t, f]]) => `<button data-k="${k}" class="${affShow === k ? 'on' : ''}">${t} (${list.filter(f).length})</button>`).join('')}</div>
-    <div class="wide"><table><thead><tr><th>Affiliate</th><th>Code</th><th>Sign-ups</th><th>Paid</th><th>Pending</th><th>Available</th><th>Payout asked</th><th>Withdrawn</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div>`);
-  const draw = () => { $('#rows').innerHTML = rows().map(a => { const [t, c] = status(a); return `<tr><td><a href="#/affiliates/${a.user_id}"><b>${esc(a.name || a.email)}</b></a><br>${esc(a.email)}</td><td>${esc(a.code)}</td><td>${a.signups}</td><td>${a.converted}</td><td>${gbp(a.pending)}</td><td>${gbp(a.available)}</td><td>${gbp(a.requested)}</td><td>${gbp(a.withdrawn)}</td><td><span class="pill ${c}">${t}</span></td></tr>`; }).join('') || '<tr><td colspan=9>Nobody here yet.</td></tr>'; };
+    <div class="wide"><table><thead><tr><th>Affiliate</th><th>Code</th><th>Sign-ups</th><th>Paid</th><th>Available</th><th>Asked for</th><th>Withdrawn</th><th>Same IP</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div>
+    <div class="card"><b>Emails</b><p class="hint" style="margin:4px 0 10px">You get an email when somebody asks for money, and they get one when you mark it as paid. Check that it works:</p><button class="btn sm sec" id="testMail">Send me a test email</button></div>`);
+  const draw = () => { $('#rows').innerHTML = rows().map(a => { const [t, c] = status(a); return `<tr><td><a href="#/affiliates/${a.user_id}"><b>${esc(a.name || a.email)}</b></a><br>${esc(a.email)}</td><td>${esc(a.code)}</td><td>${a.signups}</td><td>${a.converted}</td><td>${gbp(a.available)}</td><td>${gbp(a.requested)}</td><td>${gbp(a.withdrawn)}</td><td>${a.same_ip ? `<span class="pill r">${a.same_ip}</span>` : '0'}</td><td><span class="pill ${c}">${t}</span></td></tr>`; }).join('') || '<tr><td colspan=9>Nobody here yet.</td></tr>'; };
   draw(); payButtons();
   $$('.tabs button').forEach(b => (b.onclick = () => { affShow = b.dataset.k; $$('.tabs button').forEach(x => x.classList.toggle('on', x === b)); draw(); }));
+  $('#testMail').onclick = async e => {
+    const b = e.currentTarget; b.disabled = true; note('Sending…', true, true);
+    try {
+      const { data: { session } } = await sb.auth.getSession();
+      const r = await fetch(`${__SB_URL__}/functions/v1/web-affiliate-notify`, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: __SB_KEY__, Authorization: 'Bearer ' + session?.access_token }, body: JSON.stringify({ test: true }) });
+      const j = await r.json().catch(() => ({}));
+      if (j.email === 'sent') note(`Sent to ${j.to}. Look in that inbox (and in Spam).`, true, true);
+      else if (j.email === 'not set up') note('Emails are not set up yet. Add GMAIL_USER and GMAIL_APP_PASSWORD in Supabase > Edge Functions > Secrets.', false);
+      else note(j.error || 'The email could not be sent: ' + (j.why || 'unknown error'), false);
+    } catch (er) { note(er.message, false); } finally { b.disabled = false; }
+  };
 
   function payButtons() {
     const act = async (id, paid, ask) => {
       const n = prompt(ask, ''); if (n === null) return;
-      try { await must(sb.rpc('web_admin_payout', { p_id: id, p_paid: paid, p_note: n })); await render(); note(paid ? 'Marked as paid.' : 'Refused. The money is back in their balance.'); } catch (e) { note(e.message, false); }
+      try { await must(sb.rpc('web_admin_payout', { p_id: id, p_paid: paid, p_note: n })); await render(); note(paid ? 'Marked as paid. They get an email now.' : 'Refused. The money is back in their balance.'); } catch (e) { note(e.message, false); }
     };
-    $$('[data-pay]').forEach(b => (b.onclick = () => act(b.dataset.pay, true, 'Have you sent the money? Press OK to mark it as paid.\n\nPayment reference (optional):')));
-    $$('[data-no]').forEach(b => (b.onclick = () => act(b.dataset.no, false, 'The money goes back to their balance.\n\nReason (optional, they can read it):')));
+    $$('[data-pay]').forEach(b => (b.onclick = () => act(b.dataset.pay, true, 'Have you sent the money? Press OK to mark it as paid. They get an email.\n\nPayment reference (optional, it goes in their email):')));
+    $$('[data-no]').forEach(b => (b.onclick = () => act(b.dataset.no, false, 'The money goes back to their balance.\n\nReason (optional, it goes in their email):')));
   }
 
   async function drawer(a) {
     const d = await must(sb.rpc('web_admin_affiliate', { p_user: a.user_id }));
-    const COM = x => (!x.id ? [x.confirmed === false ? 'Email not confirmed' : 'Not paid yet', 'g'] : x.status === 'clawed_back' ? ['Taken back', 'r'] : x.status === 'review' ? ['Please check', 'o'] : new Date(x.available_at) > Date.now() ? ['£1.00 held until ' + day(x.available_at), ''] : ['£1.00 earned', '']);
+    const COM = x => [REWARD(x), !x.id ? 'g' : x.status === 'clawed_back' ? 'r' : x.status === 'review' ? 'o' : ''];
     const PAY = { pending: ['Waiting for you', 'o'], paid: ['Paid', ''], rejected: ['Refused', 'g'] };
-    const good = d.invited.filter(x => x.status === 'earned').length;
+    const good = d.invited.filter(x => x.status === 'earned').length, shared = d.invited.filter(x => x.shared?.length).length;
     shell('affiliates', `<p class="hint"><a href="#/affiliates">← all affiliates</a></p><h2>${esc(a.name || a.email)}</h2><p class="hint">${esc(a.email)} · code ${esc(a.code)} · joined ${day(a.created_at)} ${a.blocked ? '<span class="pill r">Paused</span>' : ''}</p>
-      <div class="grid">${[['Sign-ups', a.signups], ['Paid for Premium', a.converted], ['Pending', gbp(a.pending)], ['Available', gbp(a.available)], ['Withdrawn', gbp(a.withdrawn)]].map(([t, v]) => `<div class="stat"><b>${esc(v)}</b>${t}</div>`).join('')}</div>
-      ${d.payouts.filter(p => p.status === 'pending').map(p => `<div class="card" style="border-color:#fb5b12"><b>Asked for ${gbp(p.amount_gbp)} via ${via(p.method)}</b>${Number(a.available) < 0 ? `<p class="msg err"><b>Please refuse this one.</b> ${gbp(-a.available)} of it was refunded or disputed after they asked. They can ask again for the right amount.</p>` : ''}<p>1. Check the people below: ${good} good £1.00 reward${good === 1 ? '' : 's'} in total, ${gbp(a.withdrawn)} already paid out.<br>2. Look in ${via(p.method)} for the note <b>LCN-${esc(p.id.slice(0, 8))}</b>. If it is there, somebody already sent it: go to step 4.<br>3. Send ${gbp(p.amount_gbp)} to <b>${esc(p.destination)}</b> with the note <b>LCN-${esc(p.id.slice(0, 8))}</b>.<br>4. Press "Mark as paid" straight away.</p><button class="btn" data-pay="${p.id}">Mark as paid</button> <button class="btn ghost" data-no="${p.id}">Refuse</button></div>`).join('')}
-      <h3>People they invited (${d.invited.length})</h3><div class="wide"><table><tr><th>Person</th><th>Signed up</th><th>Paid on</th><th>Reward</th><th>Why</th><th>Stripe invoice</th><th></th></tr>${d.invited.map(x => { const [t, c] = COM(x); return `<tr><td><b>${esc(x.name || '')}</b><br>${esc(x.email || 'Account deleted')}</td><td>${day(x.at)}</td><td>${day(x.paid_at)}</td><td><span class="pill ${c}">${t}</span></td><td>${esc(x.note || '')}</td><td>${x.tx ? `<a href="https://dashboard.stripe.com/invoices/${encodeURIComponent(x.tx)}" target="_blank" rel="noopener">${esc(x.tx)}</a>` : ''}</td><td>${x.id ? (x.status !== 'earned' ? `<button class="btn sm" data-ok="${x.id}">Approve</button> ` : '') + (x.status !== 'clawed_back' ? `<button class="btn sm red" data-bad="${x.id}">Take back</button>` : '') : ''}</td></tr>`; }).join('') || '<tr><td colspan=7>Nobody yet.</td></tr>'}</table></div>
+      <div class="grid">${[['Sign-ups', a.signups], ['Paid for Premium', a.converted], ['Available', gbp(a.available)], ['Asked for', gbp(a.requested)], ['Withdrawn', gbp(a.withdrawn)]].map(([t, v]) => `<div class="stat"><b>${esc(v)}</b>${t}</div>`).join('')}</div>
+      ${d.payouts.filter(p => p.status === 'pending').map(p => `<div class="card" style="border-color:#fb5b12"><b>Asked for ${gbp(p.amount_gbp)} by ${via(p.method)} on ${when(p.created_at)}</b>${Number(a.available) < 0 ? `<p class="msg err"><b>Please refuse this one.</b> ${gbp(-a.available)} of it was taken back after they asked. They can ask again for the right amount.</p>` : ''}
+        <p>1. Check their invites below, or press "Download invites and IPs". ${good} good £1.00 reward${good === 1 ? '' : 's'}, ${gbp(a.withdrawn)} paid out before.${shared ? ` <b style="color:#9b1c1c">${shared} invited ${shared === 1 ? 'person uses' : 'people use'} the same IP as them.</b>` : ''}<br>2. Send ${gbp(p.amount_gbp)} by ${via(p.method)} to <b>${esc(p.destination)}</b> with the note <b>LCN-${esc(p.id.slice(0, 8))}</b>.<br>3. Press "Mark as paid". They get an email that it is done.</p>
+        <button class="btn" data-pay="${p.id}">Mark as paid</button> <button class="btn ghost" data-no="${p.id}">Refuse</button></div>`).join('')}
+      <h3>People they invited (${d.invited.length}) <button class="btn sm sec" id="csv">Download invites and IPs</button></h3>
+      <p class="hint">Their own IP addresses: ${esc(ipList(d.ips)) || 'none saved yet'}</p>
+      <div class="wide"><table><tr><th>Person</th><th>Signed up</th><th>Paid on</th><th>Reward</th><th>IP addresses</th><th>Why</th><th></th></tr>${d.invited.map(x => { const [t, c] = COM(x); return `<tr><td><b>${esc(x.name || '')}</b><br>${esc(x.email || 'Account deleted')}</td><td>${day(x.at)}</td><td>${day(x.paid_at)}</td><td><span class="pill ${c}">${t}</span></td><td>${(x.ips || []).map(i => `<span ${x.shared?.includes(i.ip) ? 'class="pill r" title="The affiliate used this IP too"' : ''}>${esc(i.ip)}</span>`).join('<br>') || '<i>none saved</i>'}</td><td>${esc(x.note || '')}${x.tx ? `<br><a href="https://dashboard.stripe.com/invoices/${encodeURIComponent(x.tx)}" target="_blank" rel="noopener">Stripe invoice</a>` : ''}</td><td>${x.id ? (x.status !== 'earned' ? `<button class="btn sm" data-ok="${x.id}">Approve</button> ` : '') + (x.status !== 'clawed_back' ? `<button class="btn sm red" data-bad="${x.id}">Take back</button>` : '') : ''}</td></tr>`; }).join('') || '<tr><td colspan=7>Nobody yet.</td></tr>'}</table></div>
       <h3>Payouts</h3><div class="wide"><table><tr><th>Asked</th><th>Amount</th><th>To</th><th>Status</th><th>Paid on</th><th>Note</th></tr>${d.payouts.map(p => `<tr><td>${day(p.created_at)}</td><td>${gbp(p.amount_gbp)}</td><td>${via(p.method)}: ${esc(p.destination)}</td><td><span class="pill ${PAY[p.status][1]}">${PAY[p.status][0]}</span></td><td>${day(p.paid_at)}</td><td>${esc(p.admin_note)}</td></tr>`).join('') || '<tr><td colspan=6>None yet.</td></tr>'}</table></div>
       <p><button class="btn ${a.blocked ? 'sec' : 'red'}" id="block">${a.blocked ? 'Let them earn again' : 'Pause this affiliate'}</button></p>`);
     payButtons();
+    $('#csv').onclick = () => download(`invites-${a.code}-${new Date().toISOString().slice(0, 10)}.csv`, [
+      ['Who', 'Name', 'Email', 'Signed up', 'Email confirmed', 'Premium', 'Paid on', 'Reward', 'Why', 'Same IP as the affiliate', 'IP addresses (times seen, last seen)'],
+      ['AFFILIATE', a.name, a.email, day(a.created_at), '', '', '', `Available ${gbp(a.available)}, withdrawn ${gbp(a.withdrawn)}`, '', '', ipList(d.ips)],
+      ...d.invited.map(x => ['Invited', x.name, x.email || 'Account deleted', when(x.at), x.confirmed ? 'yes' : 'no', x.premium || 'no', day(x.paid_at), REWARD(x), x.note, x.shared?.length ? 'YES: ' + x.shared.join(' ') : 'no', ipList(x.ips)]),
+    ]);
     const run = async (fn, said) => { try { await fn(); await render(); note(said); } catch (e) { note(e.message, false); } };
     $$('[data-ok]').forEach(b => (b.onclick = () => run(() => must(sb.rpc('web_admin_commission', { p_id: b.dataset.ok, p_ok: true })), 'Approved.')));
     $$('[data-bad]').forEach(b => (b.onclick = () => confirm('Take this £1.00 back?') && run(() => must(sb.rpc('web_admin_commission', { p_id: b.dataset.bad, p_ok: false })), 'Taken back.')));
@@ -382,7 +413,8 @@ ROUTES.affiliates = async open => {
 /* ---------- the card on the home page ---------- */
 const localTime = iso => { const d = new Date(iso); if (!iso || isNaN(d)) return ''; d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
 ROUTES.card = async () => {
-  const c = { show: true, label: '', title: '', text: '', timer: false, to: '', done: '', media: 'none', video: '', image: '', ...(await setting('home_card')) };
+  const c = { show: true, label: '', title: '', text: '', timer: false, to: '', done: '', media: 'none', video: '', image: '', every: 5, ...(await setting('home_card')) };
+  let pics = (Array.isArray(c.images) ? c.images : c.image ? [c.image] : []).filter(Boolean);
   const pick = (v, t) => `<label class="opt"><input type="radio" name="media" value="${v}" ${c.media === v ? 'checked' : ''}> ${t}</label>`;
   shell('card', `<h2>Home card</h2><p class="hint">The big card on the home page: use it for a countdown, new chicks, or any news. Leave a box empty to hide that line.</p>
     <form id="f"><div class="card">${toggle('show', c.show !== false, 'Show this card on the home page')}</div>
@@ -393,25 +425,33 @@ ROUTES.card = async () => {
     <div class="card">${toggle('timer', c.timer, 'Show a countdown')}
       <div id="timerBox"><label>Counts down to (your computer's time)</label><input type="datetime-local" name="to" value="${esc(localTime(c.to))}">
       <label>Words when it reaches zero</label><input name="done" maxlength="200" value="${esc(c.done)}"></div></div>
-    <div class="card"><b>Picture or live video</b><p>${pick('video', 'Live video')} ${pick('image', 'Picture')} ${pick('none', 'Nothing')}</p>
+    <div class="card"><b>Pictures or live video</b><p>${pick('video', 'Live video')} ${pick('image', 'Pictures')} ${pick('none', 'Nothing')}</p>
       <div id="videoBox"><label>YouTube link (or another https video link)</label><input name="video" value="${esc(c.video)}" placeholder="https://www.youtube.com/live/…" spellcheck="false"></div>
-      <div id="imageBox"><div class="imgs" id="im"></div><button type="button" class="btn sm ghost" id="up">Choose picture</button></div></div>
+      <div id="imageBox"><p class="hint" style="margin:0">Add one picture, or several: with more than one they change by themselves with a soft fade. The first one shows first.</p>
+        <div class="imgs" id="im"></div><button type="button" class="btn sm ghost" id="up">Add pictures</button>
+        <label>Change picture every</label><select name="every">${[3, 5, 8, 10, 15].map(n => `<option value="${n}" ${Number(c.every) === n ? 'selected' : ''}>${n} seconds</option>`).join('')}</select></div></div>
     <p><button class="btn">Save card</button> <a class="btn ghost" href="${esc(SITE)}" target="_blank" rel="noopener">See the home page ↗</a></p></form>`);
   const f = $('#f'), val = () => Object.fromEntries(new FormData(f));
   const paint = () => {
     const v = val(); $('#timerBox').hidden = !v.timer; $('#videoBox').hidden = v.media !== 'video'; $('#imageBox').hidden = v.media !== 'image';
-    $('#im').innerHTML = c.image ? `<img class="thumb big" src="${esc(imgSrc(c.image))}" alt="">` : '<i>none yet</i>';
+    $('#im').innerHTML = pics.map((u, n) => `<div class="im"><img class="thumb big" src="${esc(imgSrc(u))}" alt="Picture ${n + 1}"><button type="button" data-rm="${n}" aria-label="Remove picture ${n + 1}">✕</button>
+      <div class="mv">${n ? `<button type="button" class="btn sm ghost" data-mv="${n}" data-to="-1" aria-label="Move picture ${n + 1} earlier">←</button>` : ''}${n < pics.length - 1 ? `<button type="button" class="btn sm ghost" data-mv="${n}" data-to="1" aria-label="Move picture ${n + 1} later">→</button>` : ''}</div></div>`).join('') || '<i>none yet</i>';
+    $$('[data-rm]').forEach(b => (b.onclick = () => { pics.splice(+b.dataset.rm, 1); paint(); note('Removed. Press Save card to keep it.'); }));
+    $$('[data-mv]').forEach(b => (b.onclick = () => { const n = +b.dataset.mv, m = n + +b.dataset.to; [pics[n], pics[m]] = [pics[m], pics[n]]; paint(); }));
   };
   paint(); f.onchange = paint;
-  $('#up').onclick = async () => { const [p] = await pickFiles(); if (!p) return; note('Uploading…'); try { c.image = await upload(p); paint(); note('Uploaded. Press Save card to keep it.'); } catch (e) { note(e.message, false); } };
+  $('#up').onclick = async () => {
+    const files = await pickFiles(true); if (!files.length) return;
+    try { for (const [n, p] of files.entries()) { note(`Uploading ${n + 1} of ${files.length}…`, true, true); pics.push(await upload(p)); paint(); } note('Uploaded. Press Save card to keep them.'); } catch (e) { note(e.message, false); }
+  };
   f.onsubmit = async e => {
     e.preventDefault(); const v = val(), stop = m => { note(m, false); scrollTo(0, 0); };
     const to = v.to ? new Date(v.to) : null, video = v.video.trim();
     if (v.timer && (!to || isNaN(to))) return stop('Choose the date and time to count down to.');
     if (v.media === 'video' && !/^https:\/\//.test(video) && !/^[\w-]{11}$/.test(video)) return stop('Paste a full video link that starts with https://');
-    if (v.media === 'image' && !c.image) return stop('Choose a picture first, or pick "Nothing".');
+    if (v.media === 'image' && !pics.length) return stop('Add a picture first, or pick "Nothing".');
     try {
-      await saveSetting('home_card', 'Home', { show: !!v.show, label: v.label.trim(), title: v.title.trim(), text: v.text.trim(), timer: !!v.timer, to: to && !isNaN(to) ? to.toISOString() : '', done: v.done.trim(), media: v.media, video, image: c.image });
+      await saveSetting('home_card', 'Home', { show: !!v.show, label: v.label.trim(), title: v.title.trim(), text: v.text.trim(), timer: !!v.timer, to: to && !isNaN(to) ? to.toISOString() : '', done: v.done.trim(), media: v.media, video, images: pics, image: pics[0] || '', every: Number(v.every) || 5 });
       note(v.show ? 'Saved. The home page shows it now.' : 'Saved. The card is hidden now.'); scrollTo(0, 0);
     } catch (er) { stop(er.message); }
   };
