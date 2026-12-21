@@ -204,11 +204,12 @@ ROUTES.gallery = async () => {
 };
 
 /* ---------- cameras ---------- */
-ROUTES.cams = async () => {
+ROUTES.cams = async id => {
+  if (id) return camTimer(id);
   const rows = await must(sb.from('web_cams').select('*').order('sort'));
   const tier = t => `<select data-f="tier">${[['public', 'Everyone (no sign-up)'], ['premium', 'Premium only']].map(([v, l]) => `<option value="${v}" ${(t === 'free' ? 'public' : t) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-  shell('cams', `<h2>Cameras</h2><p class="hint">Paste a YouTube link (or its 11-letter id), or paste the embed code from another camera service. Who can watch is enforced by the database: the link is only sent to people allowed to see it.</p>
-    <table id="t"><tr><th>Name</th><th>YouTube link / id</th><th>…or embed code</th><th>Who can watch</th><th>Order</th><th>On</th><th></th></tr>${rows.map(c => `<tr data-id="${c.id}"><td><input data-f="title" value="${esc(c.title)}"></td><td><input data-f="youtube_id" value="${esc(c.youtube_id)}"></td><td><input data-f="embed_html" value="${esc(c.embed_html || '')}" placeholder="<iframe src=…>" spellcheck="false"></td><td>${tier(c.tier)}</td><td style="width:80px"><input data-f="sort" type="number" value="${c.sort}"></td><td><input type="checkbox" data-f="active" ${c.active ? 'checked' : ''}></td><td><a href="https://www.youtube.com/watch?v=${esc(c.youtube_id)}" target="_blank" rel="noopener">test</a> <button class="btn red sm" data-del>×</button></td></tr>`).join('')}</table>
+  shell('cams', `<h2>Cameras</h2><p class="hint">Paste a YouTube link (or its 11-letter id), or paste the embed code from another camera service. Who can watch is enforced by the database: the link is only sent to people allowed to see it. <b>Timer</b> swaps a camera for a picture and a countdown at set times every day (shown in UTC).</p>
+    <table id="t"><tr><th>Name</th><th>YouTube link / id</th><th>…or embed code</th><th>Who can watch</th><th>Order</th><th>On</th><th>Timer</th><th></th></tr>${rows.map(c => `<tr data-id="${c.id}"><td><input data-f="title" value="${esc(c.title)}"></td><td><input data-f="youtube_id" value="${esc(c.youtube_id)}"></td><td><input data-f="embed_html" value="${esc(c.embed_html || '')}" placeholder="<iframe src=…>" spellcheck="false"></td><td>${tier(c.tier)}</td><td style="width:80px"><input data-f="sort" type="number" value="${c.sort}"></td><td><input type="checkbox" data-f="active" ${c.active ? 'checked' : ''}></td><td><a class="btn sm ghost" href="#/cams/${c.id}">${onTimes(c).map(b => `${esc(b.from)}–${esc(b.to)}`).join('<br>') || 'Off'}</a></td><td><a href="https://www.youtube.com/watch?v=${esc(c.youtube_id)}" target="_blank" rel="noopener">test</a> <button class="btn red sm" data-del>×</button></td></tr>`).join('')}</table>
     <p><button class="btn sec" id="add">+ Add camera</button></p>`);
   const save = async tr => {
     const g = f => $(`[data-f=${f}]`, tr); const row = { title: g('title').value.trim(), youtube_id: g('youtube_id').value.trim() ? ytId(g('youtube_id').value) : '', embed_html: g('embed_html').value.trim(), tier: g('tier').value, sort: +g('sort').value || 0, active: g('active').checked };
@@ -218,6 +219,66 @@ ROUTES.cams = async () => {
   $$('tr[data-id]').forEach(tr => { $$('input,select', tr).forEach(i => (i.onchange = () => inTurn(tr.dataset.id, () => save(tr)))); $('[data-del]', tr).onclick = async () => { if (confirm('Delete this camera?')) { await must(sb.from('web_cams').delete().eq('id', tr.dataset.id)); render(); } }; });
   $('#add').onclick = async () => { await must(sb.from('web_cams').insert({ slug: 'cam-' + Date.now().toString(36), title: 'New camera', youtube_id: '', tier: 'premium', sort: (rows.at(-1)?.sort || 0) + 10 })); render(); };
 };
+
+/* ---------- camera timer: daily rest times ---------- */
+const onTimes = c => (Array.isArray(c.breaks) ? c.breaks : []).filter(b => b.on);
+/** What a UTC time is on the clock in the UK today (one hour later in summer). */
+const ukTime = t => { const d = new Date(); d.setUTCHours(+t.slice(0, 2), +t.slice(3), 0, 0); return d.toLocaleTimeString('en-GB', { timeZone: 'Europe/London', hour: '2-digit', minute: '2-digit' }); };
+const REST = {
+  night: { on: true, from: '22:00', to: '06:30', title: 'The hens have gone to sleep', text: 'Sweet dreams! This camera wakes up by itself in the morning.', image: '', timer: true },
+  clean: { on: true, from: '09:00', to: '09:30', title: 'We are cleaning the coop', text: 'Fresh bedding for everyone. We will be back soon.', image: '', timer: true },
+};
+async function camTimer(id) {
+  const rows = await must(sb.from('web_cams').select('*').order('sort')), cam = rows.find(c => c.id === id);
+  if (!cam) { location.hash = '#/cams'; return; }
+  const list = (Array.isArray(cam.breaks) ? cam.breaks : []).map(b => ({ ...b })), others = rows.filter(c => c.id !== id);
+  shell('cams', `<p><a href="#/cams">← all cameras</a></p><h2>${esc(cam.title)}: timer</h2>
+    <p class="hint">Every day, between these times, visitors see your picture, words and a countdown instead of the video. It switches over and back by itself. Use one time for the night and another one for cleaning if you like.</p>
+    <form id="f"><div id="list"></div><p><button type="button" class="btn sec" data-add="night">+ Night time</button> <button type="button" class="btn sec" data-add="clean">+ Cleaning time</button></p>
+    ${others.length ? `<details class="card"><summary>Use the same timer on other cameras</summary><p class="hint">Saving replaces the timer of every camera you tick here.</p>${others.map(c => `<label class="opt"><input type="checkbox" name="also" value="${c.id}"> ${esc(c.title)}</label>`).join('')}</details>` : ''}
+    <p><button class="btn" id="save">Save timer</button></p></form>`);
+  const f = $('#f');
+  const paintOne = (n, card) => {
+    const b = list[n], ok = b.from && b.to && b.from !== b.to;
+    const mins = ok ? ((+b.to.slice(0, 2) * 60 + +b.to.slice(3)) - (+b.from.slice(0, 2) * 60 + +b.from.slice(3)) + 1440) % 1440 : 0, h = Math.floor(mins / 60), m = mins % 60;
+    $('.when', card).textContent = !ok ? 'Choose two different times.' : `${[h && `${h} h`, m && `${m} min`].filter(Boolean).join(' ')}${b.to < b.from ? ', past midnight' : ''}. UK clock today: ${ukTime(b.from)} to ${ukTime(b.to)}.`;
+    $('.tog span:last-child', card).textContent = b.on ? 'On' : 'Off'; $('.rm', card).hidden = !b.image;
+    $('.prev', card).innerHTML = `${b.image ? `<img src="${esc(imgSrc(b.image))}" alt=""><i></i>` : ''}<div><b>${esc(b.title || 'This camera is resting')}</b><span>${esc(b.text)}</span>${b.timer ? `<p class="cdp">${[[h, 'hours'], [m, 'min'], [0, 'sec']].map(([v, t]) => `<em>${String(v).padStart(2, '0')}<small>${t}</small></em>`).join('')}</p>` : ''}</div>`;
+  };
+  const draw = () => {
+    $('#list').innerHTML = list.map((b, n) => `<div class="card rest" data-n="${n}"><div class="top">${toggle('on' + n, b.on, b.on ? 'On' : 'Off')}<button type="button" class="btn red sm del">Remove</button></div>
+      <div class="two"><div><label>Video stops at (UTC)</label><input type="time" data-f="from" value="${esc(b.from)}" required></div><div><label>Video is back at (UTC)</label><input type="time" data-f="to" value="${esc(b.to)}" required></div></div><p class="hint when"></p>
+      <label>Title</label><input data-f="title" maxlength="80" value="${esc(b.title)}"><label>Text</label><textarea data-f="text" maxlength="300" style="min-height:70px">${esc(b.text)}</textarea>
+      <label class="opt"><input type="checkbox" data-f="timer" ${b.timer ? 'checked' : ''}> Show the countdown</label>
+      <p><button type="button" class="btn sm ghost up">Choose background picture</button> <button type="button" class="btn sm ghost rm">No picture</button></p><div class="prev"></div></div>`).join('') || '<div class="card">No times yet: this camera always shows its video.</div>';
+    $$('.rest').forEach(card => {
+      const n = +card.dataset.n, b = list[n]; paintOne(n, card);
+      card.oninput = () => { b.on = $('[role=switch]', card).checked; $$('[data-f]', card).forEach(i => (b[i.dataset.f] = i.type === 'checkbox' ? i.checked : i.value)); paintOne(n, card); };
+      $('.del', card).onclick = () => { list.splice(n, 1); draw(); };
+      $('.up', card).onclick = async () => { const [p] = await pickFiles(); if (!p) return; note('Uploading…'); try { b.image = await upload(p); paintOne(n, card); note('Uploaded. Press Save timer to keep it.'); } catch (e) { note(e.message, false); } };
+      $('.rm', card).onclick = () => { b.image = ''; paintOne(n, card); };
+    });
+    $$('[data-add]').forEach(a => (a.disabled = list.length >= 6)); nameBoxes();
+  };
+  draw();
+  $$('[data-add]').forEach(a => (a.onclick = () => { list.push({ ...REST[a.dataset.add] }); draw(); $('.rest:last-child').scrollIntoView({ behavior: 'smooth', block: 'center' }); }));
+  f.onsubmit = async e => {
+    e.preventDefault();
+    if (list.some(b => b.from === b.to)) return note('Start and end can not be the same time.', false);
+    const breaks = list.map(b => ({ on: !!b.on, from: b.from.slice(0, 5), to: b.to.slice(0, 5), title: b.title.trim(), text: b.text.trim(), image: b.image || '', timer: !!b.timer }));
+    const also = $$('[name=also]:checked'), ids = [id, ...also.map(i => i.value)];
+    const busy = also.map(i => others.find(c => c.id === i.value)).filter(c => c.breaks?.length).map(c => c.title);
+    if (busy.length && !confirm(`Replace the timer of ${busy.join(', ')}?`)) return;
+    $('#save').disabled = true;
+    try {
+      const done = await must(sb.from('web_cams').update({ breaks }).in('id', ids).select('id'));
+      if (done.length !== ids.length) throw new Error('It was not saved. Please log out, log in again and retry.');
+      also.forEach(i => { others.find(c => c.id === i.value).breaks = breaks; i.checked = false; });
+      note(`Saved${ids.length > 1 ? ` on ${ids.length} cameras` : ''}. Visitors see it within a minute.`);
+    } catch (x) { note(x.message, false); }
+    $('#save').disabled = false; scrollTo(0, 0);
+  };
+}
 
 /* ---------- pages & links (every link / picture / text / YouTube id on the website) ---------- */
 let contentTab = 'link', contentQ = '';
@@ -334,7 +395,8 @@ let affShow = 'all';
 const gbp = n => new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' }).format(Number(n) || 0);
 const day = d => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
 const when = d => (d ? new Date(d).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
-const via = m => (m === 'paypal' ? 'PayPal' : 'Stripe');
+const WAYS = { paypal: 'PayPal', stripe: 'Stripe', payoneer: 'Payoneer', bank: 'Bank transfer', card: 'Card payout' };
+const via = m => WAYS[m] || m;
 /** One cell of a CSV file. Text that starts like a formula is kept as text, so Excel never runs it. */
 const cell = v => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 function download(name, rows) {
@@ -343,22 +405,27 @@ function download(name, rows) {
   document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 const ipList = ips => (ips || []).map(x => `${x.ip} (${x.times}x, last ${day(x.last)})`).join(' | ');
-const REWARD = x => (!x.id ? (x.confirmed === false ? 'Email not confirmed' : 'Not paid yet') : x.status === 'clawed_back' ? 'Taken back' : x.status === 'review' ? 'Please check' : '£1.00 earned');
+const REWARD = x => (!x.id ? (x.confirmed === false ? 'Email not confirmed' : 'Not paid yet') : x.status === 'clawed_back' ? 'Taken back' : x.status === 'review' ? `${gbp(x.amount)} please check` : `${gbp(x.amount)} earned`);
+const KINDS = { first: 'First payment', renewal: 'Renewal', shop: 'Shop order' };
+const PROG = { old: 'Old programme', new: 'New programme', none: 'No programme' };
 
 ROUTES.affiliates = async open => {
+  if (open === 'settings') return inviteSettings();
   const list = await must(sb.rpc('web_admin_affiliates'));
   const one = open && list.find(a => a.user_id === open);
   if (one) return drawer(one);
+  const set = await must(sb.rpc('web_admin_invite_settings'));
   const queue = await must(sb.from('web_affiliate_payouts').select('*').eq('status', 'pending').order('created_at'));
   const SHOW = { all: ['All', () => true], pending: ['Want their money', a => Number(a.requested) > 0], top: ['Top referrers', a => a.converted > 0], flagged: ['Please check', a => a.review > 0 || a.same_ip > 0 || a.blocked || Number(a.available) < 0] };
   const rows = () => { const r = list.filter(SHOW[affShow][1]); return affShow === 'top' ? r.sort((x, y) => y.converted - x.converted) : r; };
   const status = a => (a.blocked ? ['Paused', 'r'] : Number(a.requested) > 0 ? ['Wants payout', 'o'] : a.review > 0 ? [`${a.review} to check`, 'o'] : ['Active', '']);
-  shell('affiliates', `<h2>Affiliates</h2><p class="hint">People earn £1.00 when someone they invited pays for Premium. They can ask for any amount from £5.00. You get an email for each request: open the person, check their invites, send the money by hand, then press "Mark as paid" (they get an email too).</p>
+  shell('affiliates', `<h2>Affiliates</h2><p class="hint">You get an email for each withdrawal request: open the person, check their invites, send the money by hand, then press "Mark as paid" (they get an email too).</p>
+    <div class="card inv-now"><div><b>Running now: ${set.running ? PROG[set.running] : 'nothing'}</b><p class="hint">${esc(inviteLine(set))}</p></div><a class="btn sm" href="#/affiliates/settings">Programme settings</a></div>
     ${queue.map(p => `<div class="card" style="border-color:#fb5b12"><b>${esc(p.email)} asked for ${gbp(p.amount_gbp)} by ${via(p.method)}</b><p class="hint" style="margin:4px 0 12px">On ${when(p.created_at)}. Send it to <b>${esc(p.destination)}</b></p>${p.affiliate_id ? `<a class="btn sm" href="#/affiliates/${p.affiliate_id}">Check and pay</a>` : `<button class="btn sm" data-pay="${p.id}">Mark as paid</button> <button class="btn sm ghost" data-no="${p.id}">Refuse</button> Their account was deleted.`}</div>`).join('')}
     <div class="tabs">${Object.entries(SHOW).map(([k, [t, f]]) => `<button data-k="${k}" class="${affShow === k ? 'on' : ''}">${t} (${list.filter(f).length})</button>`).join('')}</div>
-    <div class="wide"><table><thead><tr><th>Affiliate</th><th>Code</th><th>Sign-ups</th><th>Paid</th><th>Available</th><th>Asked for</th><th>Withdrawn</th><th>Same IP</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div>
+    <div class="wide"><table><thead><tr><th>Affiliate</th><th>Code</th><th>Sign-ups</th><th>Paid</th><th>Renewals</th><th>Shop orders</th><th>Available</th><th>Asked for</th><th>Withdrawn</th><th>Same IP</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div>
     <div class="card"><b>Emails</b><p class="hint" style="margin:4px 0 10px">You get an email when somebody asks for money, and they get one when you mark it as paid. Check that it works:</p><button class="btn sm sec" id="testMail">Send me a test email</button></div>`);
-  const draw = () => { $('#rows').innerHTML = rows().map(a => { const [t, c] = status(a); return `<tr><td><a href="#/affiliates/${a.user_id}"><b>${esc(a.name || a.email)}</b></a><br>${esc(a.email)}</td><td>${esc(a.code)}</td><td>${a.signups}</td><td>${a.converted}</td><td>${gbp(a.available)}</td><td>${gbp(a.requested)}</td><td>${gbp(a.withdrawn)}</td><td>${a.same_ip ? `<span class="pill r">${a.same_ip}</span>` : '0'}</td><td><span class="pill ${c}">${t}</span></td></tr>`; }).join('') || '<tr><td colspan=9>Nobody here yet.</td></tr>'; };
+  const draw = () => { $('#rows').innerHTML = rows().map(a => { const [t, c] = status(a); return `<tr><td><a href="#/affiliates/${a.user_id}"><b>${esc(a.name || a.email)}</b></a><br>${esc(a.email)}</td><td>${esc(a.code)}</td><td>${a.signups}</td><td>${a.converted}</td><td>${a.renewals ?? 0}</td><td>${a.shop ?? 0}</td><td>${gbp(a.available)}</td><td>${gbp(a.requested)}</td><td>${gbp(a.withdrawn)}</td><td>${a.same_ip ? `<span class="pill r">${a.same_ip}</span>` : '0'}</td><td><span class="pill ${c}">${t}</span></td></tr>`; }).join('') || '<tr><td colspan=11>Nobody here yet.</td></tr>'; };
   draw(); payButtons();
   $$('.tabs button').forEach(b => (b.onclick = () => { affShow = b.dataset.k; $$('.tabs button').forEach(x => x.classList.toggle('on', x === b)); draw(); }));
   $('#testMail').onclick = async e => {
@@ -386,29 +453,105 @@ ROUTES.affiliates = async open => {
     const d = await must(sb.rpc('web_admin_affiliate', { p_user: a.user_id }));
     const COM = x => [REWARD(x), !x.id ? 'g' : x.status === 'clawed_back' ? 'r' : x.status === 'review' ? 'o' : ''];
     const PAY = { pending: ['Waiting for you', 'o'], paid: ['Paid', ''], rejected: ['Refused', 'g'] };
-    const good = d.invited.filter(x => x.status === 'earned').length, shared = d.invited.filter(x => x.shared?.length).length;
+    // the database sends one line per payment: put the payments of one person together (rewards added by hand have no person)
+    const people = [...d.invited.reduce((m, x) => { const k = x.user_id || x.id, p = m.get(k) || { ...x, pays: [] }; if (x.id) p.pays.push(x); return m.set(k, p); }, new Map()).values()];
+    const good = d.invited.filter(x => x.status === 'earned'), shared = people.filter(x => x.shared?.length).length;
     shell('affiliates', `<p class="hint"><a href="#/affiliates">← all affiliates</a></p><h2>${esc(a.name || a.email)}</h2><p class="hint">${esc(a.email)} · code ${esc(a.code)} · joined ${day(a.created_at)} ${a.blocked ? '<span class="pill r">Paused</span>' : ''}</p>
-      <div class="grid">${[['Sign-ups', a.signups], ['Paid for Premium', a.converted], ['Available', gbp(a.available)], ['Asked for', gbp(a.requested)], ['Withdrawn', gbp(a.withdrawn)]].map(([t, v]) => `<div class="stat"><b>${esc(v)}</b>${t}</div>`).join('')}</div>
+      <div class="grid">${[['Sign-ups', a.signups], ['Paid for Premium', a.converted], ['Renewals', a.renewals ?? 0], ['Shop orders', a.shop ?? 0], ['Available', gbp(a.available)], ['Asked for', gbp(a.requested)], ['Withdrawn', gbp(a.withdrawn)]].map(([t, v]) => `<div class="stat"><b>${esc(v)}</b>${t}</div>`).join('')}</div>
       ${d.payouts.filter(p => p.status === 'pending').map(p => `<div class="card" style="border-color:#fb5b12"><b>Asked for ${gbp(p.amount_gbp)} by ${via(p.method)} on ${when(p.created_at)}</b>${Number(a.available) < 0 ? `<p class="msg err"><b>Please refuse this one.</b> ${gbp(-a.available)} of it was taken back after they asked. They can ask again for the right amount.</p>` : ''}
-        <p>1. Check their invites below, or press "Download invites and IPs". ${good} good £1.00 reward${good === 1 ? '' : 's'}, ${gbp(a.withdrawn)} paid out before.${shared ? ` <b style="color:#9b1c1c">${shared} invited ${shared === 1 ? 'person uses' : 'people use'} the same IP as them.</b>` : ''}<br>2. Send ${gbp(p.amount_gbp)} by ${via(p.method)} to <b>${esc(p.destination)}</b> with the note <b>LCN-${esc(p.id.slice(0, 8))}</b>.<br>3. Press "Mark as paid". They get an email that it is done.</p>
+        <p>1. Check their invites below, or press "Download invites and IPs". ${good.length} good reward${good.length === 1 ? '' : 's'}, ${gbp(good.reduce((t, x) => t + Number(x.amount), 0))} together. ${gbp(a.withdrawn)} paid out before.${shared ? ` <b style="color:#9b1c1c">${shared} invited ${shared === 1 ? 'person uses' : 'people use'} the same IP as them.</b>` : ''}<br>2. Send ${gbp(p.amount_gbp)} by ${via(p.method)} to <b>${esc(p.destination)}</b> with the note <b>LCN-${esc(p.id.slice(0, 8))}</b>.<br>3. Press "Mark as paid". They get an email that it is done.</p>
         <button class="btn" data-pay="${p.id}">Mark as paid</button> <button class="btn ghost" data-no="${p.id}">Refuse</button></div>`).join('')}
-      <h3>People they invited (${d.invited.length}) <button class="btn sm sec" id="csv">Download invites and IPs</button></h3>
+      <h3>People they invited (${people.length}) <button class="btn sm sec" id="csv">Download invites and IPs</button></h3>
       <p class="hint">Their own IP addresses: ${esc(ipList(d.ips)) || 'none saved yet'}</p>
-      <div class="wide"><table><tr><th>Person</th><th>Signed up</th><th>Paid on</th><th>Reward</th><th>IP addresses</th><th>Why</th><th></th></tr>${d.invited.map(x => { const [t, c] = COM(x); return `<tr><td><b>${esc(x.name || '')}</b><br>${esc(x.email || 'Account deleted')}</td><td>${day(x.at)}</td><td>${day(x.paid_at)}</td><td><span class="pill ${c}">${t}</span></td><td>${(x.ips || []).map(i => `<span ${x.shared?.includes(i.ip) ? 'class="pill r" title="The affiliate used this IP too"' : ''}>${esc(i.ip)}</span>`).join('<br>') || '<i>none saved</i>'}</td><td>${esc(x.note || '')}${x.tx ? `<br><a href="https://dashboard.stripe.com/invoices/${encodeURIComponent(x.tx)}" target="_blank" rel="noopener">Stripe invoice</a>` : ''}</td><td>${x.id ? (x.status !== 'earned' ? `<button class="btn sm" data-ok="${x.id}">Approve</button> ` : '') + (x.status !== 'clawed_back' ? `<button class="btn sm red" data-bad="${x.id}">Take back</button>` : '') : ''}</td></tr>`; }).join('') || '<tr><td colspan=7>Nobody yet.</td></tr>'}</table></div>
+      <div class="wide"><table><tr><th>Person</th><th>Signed up</th><th>IP addresses</th><th>Payments and rewards</th></tr>${people.map(x => `<tr><td><b>${esc(x.name || '')}</b><br>${esc(x.email || (x.user_id || x.kind ? 'Account deleted' : 'Added by hand'))}${x.programme ? `<br><span class="pill g">${PROG[x.programme]}</span>` : ''}${x.invited === false && x.kind === 'shop' ? '<br><span class="pill g">Shop buyer only</span>' : ''}</td><td>${day(x.at)}</td><td>${(x.ips || []).map(i => `<span ${x.shared?.includes(i.ip) ? 'class="pill r" title="The affiliate used this IP too"' : ''}>${esc(i.ip)}</span>`).join('<br>') || '<i>none saved</i>'}</td><td>${x.pays.map(y => { const [t, c] = COM(y); return `<div class="pay"><span class="pill ${c}">${t}</span> ${KINDS[y.kind] || 'By hand'}, ${day(y.paid_at)}${y.buyer_ip ? ` from ${esc(y.buyer_ip)}` : ''}${y.tx?.startsWith('in_') ? ` <a href="https://dashboard.stripe.com/invoices/${encodeURIComponent(y.tx)}" target="_blank" rel="noopener">Stripe invoice</a>` : ''}${y.note ? `<br><small>${esc(y.note)}</small>` : ''}<br>${y.status !== 'earned' ? `<button class="btn sm" data-ok="${y.id}">Approve</button> ` : ''}${y.status !== 'clawed_back' ? `<button class="btn sm red" data-bad="${y.id}">Take back</button>` : ''}</div>`; }).join('') || esc(REWARD(x))}</td></tr>`).join('') || '<tr><td colspan=4>Nobody yet.</td></tr>'}</table></div>
       <h3>Payouts</h3><div class="wide"><table><tr><th>Asked</th><th>Amount</th><th>To</th><th>Status</th><th>Paid on</th><th>Note</th></tr>${d.payouts.map(p => `<tr><td>${day(p.created_at)}</td><td>${gbp(p.amount_gbp)}</td><td>${via(p.method)}: ${esc(p.destination)}</td><td><span class="pill ${PAY[p.status][1]}">${PAY[p.status][0]}</span></td><td>${day(p.paid_at)}</td><td>${esc(p.admin_note)}</td></tr>`).join('') || '<tr><td colspan=6>None yet.</td></tr>'}</table></div>
       <p><button class="btn ${a.blocked ? 'sec' : 'red'}" id="block">${a.blocked ? 'Let them earn again' : 'Pause this affiliate'}</button></p>`);
     payButtons();
     $('#csv').onclick = () => download(`invites-${a.code}-${new Date().toISOString().slice(0, 10)}.csv`, [
-      ['Who', 'Name', 'Email', 'Signed up', 'Email confirmed', 'Premium', 'Paid on', 'Reward', 'Why', 'Same IP as the affiliate', 'IP addresses (times seen, last seen)'],
-      ['AFFILIATE', a.name, a.email, day(a.created_at), '', '', '', `Available ${gbp(a.available)}, withdrawn ${gbp(a.withdrawn)}`, '', '', ipList(d.ips)],
-      ...d.invited.map(x => ['Invited', x.name, x.email || 'Account deleted', when(x.at), x.confirmed ? 'yes' : 'no', x.premium || 'no', day(x.paid_at), REWARD(x), x.note, x.shared?.length ? 'YES: ' + x.shared.join(' ') : 'no', ipList(x.ips)]),
+      ['Who', 'Name', 'Email', 'Signed up', 'Email confirmed', 'Premium', 'Paid on', 'Payment', 'Programme', 'Reward', 'Paid from IP', 'Why', 'Same IP as the affiliate', 'IP addresses (times seen, last seen)'],
+      ['AFFILIATE', a.name, a.email, day(a.created_at), '', '', '', '', '', `Available ${gbp(a.available)}, withdrawn ${gbp(a.withdrawn)}`, '', '', '', ipList(d.ips)],
+      ...d.invited.map(x => ['Invited', x.name, x.email || 'Account deleted', when(x.at), x.confirmed ? 'yes' : 'no', x.premium || 'no', day(x.paid_at), x.id ? KINDS[x.kind] || 'By hand' : '', PROG[x.programme] || '', REWARD(x), x.buyer_ip, x.note, x.shared?.length ? 'YES: ' + x.shared.join(' ') : 'no', ipList(x.ips)]),
     ]);
     const run = async (fn, said) => { try { await fn(); await render(); note(said); } catch (e) { note(e.message, false); } };
     $$('[data-ok]').forEach(b => (b.onclick = () => run(() => must(sb.rpc('web_admin_commission', { p_id: b.dataset.ok, p_ok: true })), 'Approved.')));
-    $$('[data-bad]').forEach(b => (b.onclick = () => confirm('Take this £1.00 back?') && run(() => must(sb.rpc('web_admin_commission', { p_id: b.dataset.bad, p_ok: false })), 'Taken back.')));
+    $$('[data-bad]').forEach(b => (b.onclick = () => confirm('Take this reward back?') && run(() => must(sb.rpc('web_admin_commission', { p_id: b.dataset.bad, p_ok: false })), 'Taken back.')));
     $('#block').onclick = () => (a.blocked || confirm('Pause this affiliate? They can not earn or withdraw until you switch them on again.')) && run(() => must(sb.rpc('web_admin_affiliate_block', { p_user: a.user_id, p_blocked: !a.blocked })), a.blocked ? 'Switched on again.' : 'Paused.');
   }
 };
+
+/* ---------- invite programme: which one runs, and every amount and rule ---------- */
+const PREMIUM = 5.99;
+const ukDay = d => (d ? new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '');
+const ukToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' });
+/** What the choice means in plain words. */
+function inviteLine({ value: v, running }) {
+  if (v.mode === 'off') return 'New friends give no reward. Friends who already pay keep theirs.';
+  if (v.mode === 'old') return 'The new programme is ready but switched off.';
+  const then = v.after === 'old' ? 'the old programme runs' : 'nothing runs';
+  return running === 'new' ? `Until ${ukDay(v.new.end)}. After that ${then}.`
+    : ukToday() < v.new.start ? `The new one starts by itself on ${ukDay(v.new.start)} at midnight UK time and ends after ${ukDay(v.new.end)}.` : `The new one ended after ${ukDay(v.new.end)}, so ${then}.`;
+}
+async function inviteSettings() {
+  const set = await must(sb.rpc('web_admin_invite_settings')), v = set.value;
+  const field = (k, label, val, attr = 'type="number" step="0.01" min="0"', hint = '') => `<div><label>${label}</label><input data-f="${k}" ${attr} value="${esc(val ?? '')}">${hint ? `<small>${hint}</small>` : ''}</div>`;
+  const monthRow = (a, i) => `<div class="mrow"><span>Paid month ${i + 1}</span><span class="pound">£<input type="number" step="0.01" min="0.01" max="100" data-m value="${esc(a)}" aria-label="Reward for paid month ${i + 1}"></span><button type="button" class="btn sm ghost" data-del aria-label="Remove paid month ${i + 1}">Remove</button></div>`;
+  const box = (k, p) => `<div class="card inv" data-p="${k}"><h3>${PROG[k]}</h3>
+    ${k === 'new' ? `<div class="row">${field('start', 'First day', p.start, 'type="date"')}${field('end', 'Last day', p.end, 'type="date"')}<div><label>After the last day</label><select data-after><option value="old">Go back to the old programme</option><option value="off">Stop, nothing runs</option></select></div></div><p class="hint">UK days, midnight to midnight. A friend's first Premium payment must fall on one of these days.</p>` : ''}
+    <h4>Reward for each paid month of a friend</h4><div class="months">${p.months.map(monthRow).join('')}</div>
+    <button type="button" class="btn sm sec" data-add>+ Add a month</button>
+    <div class="row">${field('later', 'Every month after that (£)', p.later, undefined, '0 = rewards stop after the last month above')}${field('shop_percent', 'Shop commission (%)', p.shop_percent, 'type="number" step="0.1" min="0" max="50"', 'Of the item price, without delivery. 0 = none')}${field('link_days', 'Link is remembered (days)', p.link_days, 'type="number" step="1" min="1" max="365"')}</div>
+    <p class="sum" data-sum role="status"></p>
+    <label class="opt"><input type="checkbox" data-ip ${p.ip_limit ? 'checked' : ''}>Lower reward when many friends pay from one internet connection</label>
+    <div class="row" data-ipbox ${p.ip_limit ? '' : 'hidden'}>${field('ip_limit', 'Full reward for the first … people', p.ip_limit ?? 5, 'type="number" step="1" min="1" max="1000"')}${field('ip_first', 'After that, first payment gives (£)', p.ip_first ?? 0.5)}</div>
+    ${field('title', k === 'new' ? 'Name of the offer (shown on the page)' : 'Name (only you see it)', p.title, 'maxlength="80"')}
+    <label>Welcome text on the Invite friends page</label><textarea data-f="intro" maxlength="800">${esc(p.intro)}</textarea><small>{max} becomes the most one friend can bring. An empty line starts a new paragraph.</small>
+    <label>Extra terms (optional)</label><textarea data-f="extra" maxlength="3000" class="short">${esc(p.extra)}</textarea></div>`;
+  const mode = (k, t, d) => `<label class="pick"><input type="radio" name="mode" value="${k}" ${v.mode === k ? 'checked' : ''}><span><b>${t}</b><small>${d}</small></span></label>`;
+  shell('affiliates', `<p class="hint"><a href="#/affiliates">← all affiliates</a></p><h2>Programme settings</h2>
+    <p class="hint">Running now: <b>${set.running ? PROG[set.running] : 'nothing'}</b>. ${esc(inviteLine(set))}</p>
+    <div class="card"><h3>Which programme?</h3><div class="picks">${mode('old', 'Old programme', 'No end date')}${mode('new', 'New programme', 'Between its first and last day')}${mode('off', 'Off', 'No rewards for new friends')}</div>
+      <p class="hint">Friends who already pay always keep the rewards that were running at their first payment.</p></div>
+    ${box('new', v.new)}${box('old', v.old)}
+    <div class="card"><h3>Withdrawals</h3><div class="row"><div><label>Smallest withdrawal (£)</label><input id="wMin" type="number" step="0.01" min="1" max="500" value="${esc(v.withdraw.min)}"></div><div><label>Payout days of the month</label><input id="wDays" value="${esc(v.withdraw.days.join(', '))}"><small>Like 1, 15. Empty = no fixed days. You send the money yourself.</small></div></div>
+      <p><b>Ways to be paid</b></p>${Object.entries(WAYS).map(([k, t]) => `<label class="opt"><input type="checkbox" data-way="${k}" ${v.withdraw.methods.includes(k) ? 'checked' : ''}>${t}</label>`).join('')}
+      <p class="hint">Only switch on what you can really send. For card payouts people leave their email and you write to them: card numbers are never saved here.</p></div>
+    <p class="inv-save"><button class="btn" id="save">Save settings</button> <a class="btn ghost" href="${esc(SITE)}invite-friends/" target="_blank" rel="noopener">See the page ↗</a></p>
+    ${set.saved_by ? `<p class="hint">Last saved ${when(set.saved_at)} by ${esc(set.saved_by)}.</p>` : ''}`);
+  $('[data-after]').value = v.after;
+  const n = el => (el.value.trim() === '' ? null : Number(el.value));
+  const read = k => {
+    const b = $(`[data-p=${k}]`), f = x => $(`[data-f=${x}]`, b), ip = $('[data-ip]', b).checked;
+    return { title: f('title').value, intro: f('intro').value, extra: f('extra').value, months: $$('[data-m]', b).map(n), later: n(f('later')), shop_percent: n(f('shop_percent')), link_days: n(f('link_days')), ip_limit: ip ? n(f('ip_limit')) : null, ip_first: ip ? n(f('ip_first')) : null, ...(k === 'new' && { start: f('start').value, end: f('end').value }) };
+  };
+  const tell = b => { // what this costs, while they type
+    const p = read(b.dataset.p), el = $('[data-sum]', b), total = p.months.reduce((t, a) => t + (a || 0), 0), high = [...p.months, p.later].some(a => a > PREMIUM), many = `${p.months.length} month${p.months.length === 1 ? '' : 's'}`;
+    el.className = 'sum' + (high ? ' bad' : '');
+    el.textContent = high ? `Careful: a reward above ${gbp(PREMIUM)} is never paid, because it is more than the friend pays.`
+      : p.later > 0 ? `One friend brings ${gbp(total)} in ${many}, then ${gbp(p.later)} every month with no end.`
+      : `One friend brings at most ${gbp(total)}, out of the ${gbp(PREMIUM * p.months.length)} they pay in ${many}.`;
+  };
+  $$('.inv').forEach(b => {
+    const rows = $('.months', b), redraw = list => { rows.innerHTML = list.map(monthRow).join(''); tell(b); };
+    b.addEventListener('input', () => tell(b)); tell(b);
+    b.addEventListener('click', e => {
+      const list = $$('[data-m]', rows).map(i => i.value);
+      if (e.target.closest('[data-add]') && list.length < 24) { redraw([...list, list[list.length - 1] || 0.5]); $$('[data-m]', rows).pop().focus(); }
+      const del = e.target.closest('[data-del]'); if (!del) return;
+      if (list.length === 1) return note('Keep at least one month.', false);
+      list.splice($$('[data-del]', rows).indexOf(del), 1); redraw(list);
+    });
+    $('[data-ip]', b).onchange = e => { $('[data-ipbox]', b).hidden = !e.target.checked; };
+  });
+  $('#save').onclick = async () => {
+    const value = { mode: $('[name=mode]:checked').value, after: $('[data-after]').value, old: read('old'), new: read('new'), withdraw: { min: n($('#wMin')), days: $('#wDays').value.split(/[^0-9]+/).filter(Boolean).map(Number), methods: $$('[data-way]:checked').map(i => i.dataset.way) } };
+    if (value.mode === 'new' && value.new.end && value.new.end < ukToday() && !confirm('The last day of the new programme is already over, so it will not run. Save anyway?')) return;
+    if (value.mode !== v.mode && !confirm({ old: 'Switch to the old programme?', new: `Switch to the new programme? It runs from ${ukDay(value.new.start)} to ${ukDay(value.new.end)}.`, off: 'Switch the programme off? New friends will give no reward.' }[value.mode])) return;
+    $('#save').disabled = true;
+    try { await must(sb.rpc('web_admin_invite_save', { p_id: set.id, p_value: value })); await render(); note('Saved. The website shows it now.'); }
+    catch (e) { note(e.message, false); $('#save').disabled = false; }
+    scrollTo(0, 0);
+  };
+}
 
 /* ---------- the card on the home page ---------- */
 const localTime = iso => { const d = new Date(iso); if (!iso || isNaN(d)) return ''; d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
